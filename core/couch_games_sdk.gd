@@ -481,6 +481,30 @@ func can_toggle_fullscreen() -> bool:
 	return _backend != null and _backend.can_toggle_fullscreen()
 
 
+## Submits the player's score to a board declared on the game's Leaderboards
+## tab, by its key. `score` is a whole number, 0 or more; a time is in
+## milliseconds. Needs a live session. Read `entry`, `improved` and `ranked`;
+## `entry` is null whenever nothing was stored. A preview or unreleased run
+## answers success: true, "Preview scores aren't saved", with ranked false.
+func submit_score(board: String, score: int) -> CouchGamesSDKResponse:
+	return CouchGamesSDKResponse.from_dict(await _backend.submit_score(board, score))
+
+
+## Reads a board: its top, then the players around this one. `options` takes
+## "top" (0 to 50, default 10), "around" (0 to 25 each side, default 0) and
+## "standings" ("current", the default, or "previous": the day, week or month
+## before). Read `board`, `entries`, `player` and `total`.
+func get_leaderboard(board: String, options: Dictionary = {}) -> CouchGamesSDKResponse:
+	return CouchGamesSDKResponse.from_dict(await _backend.get_leaderboard(board, options))
+
+
+## Opens the site's sign-up dialog over the game. `success` means the dialog is
+## open; "Already signed in" otherwise, or "Sign-in is not available here".
+## Signing in ends the game and reloads the page, so call it when a run is over.
+func request_sign_in() -> CouchGamesSDKResponse:
+	return CouchGamesSDKResponse.from_dict(await _backend.request_sign_in())
+
+
 func get_url(_experience_id: String = "") -> String:
 	return str(experience_data.get("experienceUrl", ""))
 

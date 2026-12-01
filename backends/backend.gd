@@ -373,6 +373,28 @@ func _fullscreen_not_available() -> Dictionary:
 	return {"success": false, "message": "Not available", "fullscreen": false}
 
 
+# --- Leaderboards ---
+#
+# Boards declared on the game's Leaderboards tab (decision 0090). Each verb
+# answers the platform's shape; a backend or platform build without them
+# answers "Not available".
+
+## {success, message, entry: {score, rank} | null, improved, ranked}.
+func submit_score(_board: String, _score: int) -> Dictionary:
+	return {"success": false, "message": "Not available", "entry": null, "improved": false, "ranked": false}
+
+
+## `options` is {top?, around?, standings?}. Answers {success, message, board,
+## entries, player, total}; a failure answers only success and message.
+func get_leaderboard(_board: String, _options: Dictionary) -> Dictionary:
+	return {"success": false, "message": "Not available"}
+
+
+## {success, message}: success once the site's sign-up dialog is open.
+func request_sign_in() -> Dictionary:
+	return {"success": false, "message": "Not available"}
+
+
 ## The settings in the platform's shape, whatever arrived: anything but a
 ## boolean muteAudio reads as false.
 static func _settings_from(value: Variant) -> Dictionary:

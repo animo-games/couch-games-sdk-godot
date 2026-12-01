@@ -793,6 +793,35 @@ func get_settings() -> Dictionary:
 	return _settings_from(_js_to_variant(sdk.game.settings))
 
 
+# --- Leaderboards ---
+#
+# On window.CouchGames only (decision 0090); a platform build without them
+# answers Not available. The platform's calls never throw.
+
+func submit_score(board: String, score: int) -> Dictionary:
+	var sdk = _get_sdk()
+	if sdk == null or sdk.submitScore == null:
+		return super.submit_score(board, score)
+	return _js_to_dict(await _await_promise(sdk.submitScore(board, score)))
+
+
+func get_leaderboard(board: String, options: Dictionary) -> Dictionary:
+	var sdk = _get_sdk()
+	if sdk == null or sdk.getLeaderboard == null:
+		return super.get_leaderboard(board, options)
+	# No options object when the game passed none: the platform's defaults apply.
+	if options.is_empty():
+		return _js_to_dict(await _await_promise(sdk.getLeaderboard(board)))
+	return _js_to_dict(await _await_promise(sdk.getLeaderboard(board, _dict_to_js(options))))
+
+
+func request_sign_in() -> Dictionary:
+	var sdk = _get_sdk()
+	if sdk == null or sdk.requestSignIn == null:
+		return super.request_sign_in()
+	return _js_to_dict(await _await_promise(sdk.requestSignIn()))
+
+
 func _on_fullscreen_change(args: Array) -> void:
 	fullscreen_changed.emit(args.size() > 0 and args[0] is bool and args[0])
 

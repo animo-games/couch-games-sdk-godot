@@ -19,6 +19,7 @@
 # get_experience_data(). Switching refuses while other players share the roster.
 # Fullscreen and the mute setting inherit the mock's too, one per instance: on
 # the platform each player's own page holds them.
+# Leaderboards inherit the mock's in-memory boards, one set per instance.
 class_name CouchGamesLocalBackend
 extends CouchGamesMockBackend
 

@@ -1,9 +1,10 @@
 ## Headless test for the calls that mirror window.CouchGames verbs added after
 ## the first release: flush_saves, complete_campaign, delete_game_metadata,
 ## clear_game_metadata, track / flush_telemetry, request_fullscreen /
-## exit_fullscreen / is_fullscreen / can_toggle_fullscreen, game settings, and
-## the response fields they answer with (already_completed, already_unlocked,
-## flushed, fullscreen).
+## exit_fullscreen / is_fullscreen / can_toggle_fullscreen, game settings,
+## submit_score / get_leaderboard / request_sign_in, and the response fields
+## they answer with (already_completed, already_unlocked, flushed, fullscreen,
+## entry, improved, ranked, board, entries, player, total).
 ##
 ##   godot --headless --path Project -s res://addons/couch-games-sdk/tests/platform_calls_test.gd
 ##
@@ -110,7 +111,56 @@ func _run() -> void:
 	bare.free()
 	_check(Backend._settings_from({"muteAudio": "yes"}) == {"muteAudio": false}, "a muteAudio that isn't a bool reads false")
 
+	# Leaderboards (decision 0090): the mock answers from boards kept in memory.
+	mock.leaderboards = {
+		"best-time": {"name": "Best time", "number": "time", "wins": "lower", "highest": 600000, "scores": [{"name": "sam", "score": 7012}, {"name": "kai", "score": 9100}, {"name": "ana", "score": 9100}]},
+		"coins": {"name": "Coins", "repeat": "total", "standings": "weekly"},
+	}
+	var unknown := Response.from_dict(await mock.submit_score("typo", 5))
+	_check(not unknown.success and unknown.entry == null and unknown.error == "There's no board with the key typo in this game.", "an undeclared board refuses the score")
+	var implausible := Response.from_dict(await mock.submit_score("best-time", 700000))
+	_check(not implausible.success and implausible.entry == null and not implausible.ranked, "a score outside the believable range is refused")
+	var first_time := Response.from_dict(await mock.submit_score("best-time", 9100))
+	_check(first_time.success and first_time.improved and first_time.ranked and first_time.entry == {"score": 9100, "rank": 4}, "a first score is kept and ranks after the ties before it")
+	var slower := Response.from_dict(await mock.submit_score("best-time", 9500))
+	_check(slower.success and not slower.improved and slower.entry.score == 9100, "a best board keeps the better score")
+	var faster := Response.from_dict(await mock.submit_score("best-time", 8000))
+	_check(faster.improved and faster.entry == {"score": 8000, "rank": 2}, "a lower time wins on a lower board")
+	var read := Response.from_dict(await mock.get_leaderboard("best-time", {"top": 1, "around": 1}))
+	_check(read.success and read.board == {"key": "best-time", "name": "Best time", "number": "time", "wins": "lower", "standings": "all-time"}, "the read carries the board's settings")
+	_check(read.entries.size() == 3 and read.entries[0].name == "sam" and read.entries[1].is_player and read.entries[2].rank == 3 and read.entries[2].name == "kai", "the top, then the players around this one, in rank order")
+	_check(read.player == {"score": 8000, "rank": 2, "ranked": true} and read.total == 4, "player and total")
+	var defaults := Response.from_dict(await mock.get_leaderboard("best-time", {}))
+	_check(defaults.entries.size() == 4, "the read's defaults show the top 10")
+	var no_previous := Response.from_dict(await mock.get_leaderboard("best-time", {"standings": "previous"}))
+	_check(not no_previous.success and no_previous.board.is_empty() and no_previous.player == null, "an all-time board has no previous standings")
+	await mock.submit_score("coins", 3)
+	var summed := Response.from_dict(await mock.submit_score("coins", 4))
+	_check(summed.entry.score == 7 and summed.improved, "a total board adds up")
+	var last_week := Response.from_dict(await mock.get_leaderboard("coins", {"standings": "previous"}))
+	_check(last_week.success and last_week.entries.is_empty() and last_week.player == null, "a weekly board's previous standings read empty in the mock")
+	mock.signed_in = false
+	var anonymous := Response.from_dict(await mock.get_leaderboard("best-time", {}))
+	_check(anonymous.entries.size() == 3 and anonymous.player.ranked == false and anonymous.player.rank == 2 and anonymous.total == 3, "an anonymous player's score is kept, not ranked")
+	var sign_in := Response.from_dict(await mock.request_sign_in())
+	_check(sign_in.success, "request_sign_in opens for an anonymous player")
+	mock.signed_in = true
+	var signed := Response.from_dict(await mock.request_sign_in())
+	_check(not signed.success and signed.error == "Already signed in", "request_sign_in refuses a signed-in player")
+	var bare_board: Node = Backend.new()
+	var no_score := Response.from_dict(bare_board.submit_score("best-time", 1))
+	_check(not no_score.success and no_score.error == "Not available" and no_score.entry == null, "a backend without leaderboards answers Not available")
+	_check(Response.from_dict(bare_board.get_leaderboard("best-time", {})).error == "Not available" and Response.from_dict(bare_board.request_sign_in()).error == "Not available", "for every leaderboard call")
+	bare_board.free()
+
 	# The platform's own shapes, as they cross the JS bridge (numbers as floats).
+	var platform_board := Response.from_dict({"success": true, "message": "", "board": {"key": "best-time", "name": "Best time", "number": "time", "wins": "lower", "standings": "weekly"}, "entries": [{"rank": 1.0, "name": "sam", "score": 7012.0, "isPlayer": false}, {"rank": 2.0, "name": "Teal Otter", "score": 8423.0, "isPlayer": true}], "player": {"score": 8423.0, "rank": 2.0, "ranked": true}, "total": 2.0})
+	_check(platform_board.entries[1] == {"rank": 2, "name": "Teal Otter", "score": 8423, "is_player": true} and platform_board.player.rank == 2 and platform_board.total == 2, "a platform read arrives with whole numbers and is_player")
+	var second_seat := Response.from_dict({"success": true, "message": "Scores from a second player's seat aren't saved", "entry": null, "improved": false, "ranked": false})
+	_check(second_seat.success and second_seat.entry == null, "a second seat's answer has no entry")
+	# Through JSON, as the bridge parses it: GDScript's own float literal rounds this one.
+	var largest: Dictionary = JSON.parse_string('{"success": true, "entry": {"score": 9007199254740991, "rank": 1}, "improved": true, "ranked": true}')
+	_check(Response.from_dict(largest).entry.score == 9007199254740991, "the largest score survives the bridge")
 	var refused := Response.from_dict({"success": false, "message": "Fullscreen needs the player's tap or click", "fullscreen": false})
 	_check(not refused.success and refused.error == "Fullscreen needs the player's tap or click", "a refused request carries the platform's message")
 	_check(Response.from_dict({"success": true, "message": "", "fullscreen": true}).fullscreen, "fullscreen reads the platform's fullscreen")

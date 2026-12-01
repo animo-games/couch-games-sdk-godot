@@ -1,7 +1,7 @@
 # Couch Games SDK for Godot
 
 Godot 4 addon for games running on the Couch Games platform: saves, achievements,
-metadata, session stats, a multiplayer lobby and WebRTC signaling.
+leaderboards, metadata, session stats, a multiplayer lobby and WebRTC signaling.
 
 **What each call does, and the rules around it, are in the
 [developer guide](https://developer.couchgames.com/docs).** This README covers the Godot names, what only Godot
@@ -279,6 +279,56 @@ The mock starts toggleable, not fullscreen and not muted. Set
 `CouchGames.mock.mute_audio` to rehearse the platform's mute; each change emits
 its signal. On a platform build without these calls, both requests answer
 `success: false`, "Not available", and every read is false.
+
+## Leaderboards
+
+Declare your boards on your game's Leaderboards tab in the developer portal,
+then name one by its key:
+
+```gdscript
+func _on_run_over(time_ms: int) -> void:
+    var result := await CouchGames.submit_score("best-time", time_ms)
+    if result.success and result.improved:
+        show_new_best(result.entry.rank)
+    var read := await CouchGames.get_leaderboard("best-time", {"top": 10, "around": 2})
+    if read.success:
+        render_board(read.board, read.entries, read.player)
+    if not result.ranked and result.entry != null:
+        sign_up_button.visible = true  # an anonymous player isn't ranked
+
+func _on_sign_up_pressed() -> void:
+    await CouchGames.request_sign_in()  # signing in reloads the page
+```
+
+| Call | Fields on the answer |
+| --- | --- |
+| `submit_score(board: String, score: int)` | `entry` (`{"score", "rank"}` or null), `improved`, `ranked` |
+| `get_leaderboard(board: String, options := {})` | `board` (`{"key", "name", "number", "wins", "standings"}`), `entries` (`[{"rank", "name", "score", "is_player"}]`), `player` (`{"score", "rank", "ranked"}` or null), `total` |
+| `request_sign_in()` | none beyond `success` and `error` |
+
+`options` takes `"top"`, `"around"` and `"standings"` (`"current"` or
+`"previous"`). Scores and ranks are ints; a `time` board's scores are
+milliseconds. `entry` is null whenever nothing was stored. What each call does,
+its defaults and every message are in the guide:
+[leaderboards](https://developer.couchgames.com/docs/leaderboards).
+
+The mock answers from boards kept in memory, by key, as the tab declares them:
+
+```gdscript
+CouchGames.mock.leaderboards = {
+    "best-time": {"name": "Best time", "number": "time", "wins": "lower",
+        "scores": [{"name": "sam", "score": 7012}]},
+}
+```
+
+Only `"name"` is needed; `"number"`, `"wins"`, `"repeat"`, `"standings"`,
+`"lowest"` and `"highest"` take the platform's defaults, and `"scores"` seeds
+other players. A key that isn't there is refused as an undeclared board is.
+The mock has no calendar, so `"previous"` standings read empty. Set
+`CouchGames.mock.signed_in = false` to rehearse an anonymous player: their
+scores are kept but not ranked, and `request_sign_in()` succeeds without
+signing anyone in. On a platform build without these calls, each answers
+`success: false`, "Not available".
 
 ## Lobby events
 
