@@ -483,17 +483,21 @@ func can_toggle_fullscreen() -> bool:
 
 ## Submits the player's score to a board declared on the game's Leaderboards
 ## tab, by its key. `score` is a whole number, 0 or more; a time is in
-## milliseconds. Needs a live session. Read `entry`, `improved` and `ranked`;
-## `entry` is null whenever nothing was stored. A preview or unreleased run
-## answers success: true, "Preview scores aren't saved", with ranked false.
+## milliseconds. Needs a live session. The score goes to the line of the group
+## that played the game together; a game played alone is a line of one. Read
+## `entry`, `improved` and `ranked`; `entry` is null whenever nothing was
+## stored, as when a `first` board didn't count this game. A preview or
+## unreleased run answers success: true, "Preview scores aren't saved", with
+## ranked false.
 func submit_score(board: String, score: int) -> CouchGamesSDKResponse:
 	return CouchGamesSDKResponse.from_dict(await _backend.submit_score(board, score))
 
 
-## Reads a board: its top, then the players around this one. `options` takes
-## "top" (0 to 50, default 10), "around" (0 to 25 each side, default 0) and
-## "standings" ("current", the default, or "previous": the day, week or month
-## before). Read `board`, `entries`, `player` and `total`.
+## Reads a board: its top lines, then the lines around this player's best, each
+## with the `members` who played. `options` takes "top" (0 to 50, default 10),
+## "around" (0 to 25 each side, default 0) and "standings" ("current", the
+## default, or "previous": the day, week or month before). Read `board`,
+## `entries`, `player` and `total`.
 func get_leaderboard(board: String, options: Dictionary = {}) -> CouchGamesSDKResponse:
 	return CouchGamesSDKResponse.from_dict(await _backend.get_leaderboard(board, options))
 

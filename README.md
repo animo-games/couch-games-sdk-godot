@@ -294,22 +294,47 @@ func _on_run_over(time_ms: int) -> void:
     if read.success:
         render_board(read.board, read.entries, read.player)
     if not result.ranked and result.entry != null:
-        sign_up_button.visible = true  # an anonymous player isn't ranked
+        sign_up_button.visible = true  # a line of guests only isn't ranked
 
 func _on_sign_up_pressed() -> void:
     await CouchGames.request_sign_in()  # signing in reloads the page
 ```
 
+A board holds one line per group: the players who played the game together.
+You alone, Sam alone and you with Sam are three lines, and a game makes one
+line whoever in it sends the score. Each line lists its `members`, this player
+first, then the others by name, then guests:
+
+```gdscript
+## "You", "You and Sam", "Sam and a guest": who played a line.
+func who_played(line: Dictionary) -> String:
+    var names: Array[String] = []
+    for member in line.members:
+        if member.is_player:
+            names.append("You")
+        elif member.guest:
+            names.append("a guest")  # a guest's name is null
+        else:
+            names.append(member.name)
+    if names.size() == 1:
+        return names[0]
+    return ", ".join(names.slice(0, -1)) + " and " + names[-1]
+```
+
 | Call | Fields on the answer |
 | --- | --- |
 | `submit_score(board: String, score: int)` | `entry` (`{"score", "rank"}` or null), `improved`, `ranked` |
-| `get_leaderboard(board: String, options := {})` | `board` (`{"key", "name", "number", "wins", "standings"}`), `entries` (`[{"rank", "name", "score", "is_player"}]`), `player` (`{"score", "rank", "ranked"}` or null), `total` |
+| `get_leaderboard(board: String, options := {})` | `board` (`{"key", "name", "number", "wins", "standings"}`), `entries` (`[{"rank", "score", "is_player", "members"}]`), `player` (`{"score", "rank", "ranked", "members"}` or null), `total` |
 | `request_sign_in()` | none beyond `success` and `error` |
 
-`options` takes `"top"`, `"around"` and `"standings"` (`"current"` or
-`"previous"`). Scores and ranks are ints; a `time` board's scores are
-milliseconds. `entry` is null whenever nothing was stored. What each call does,
-its defaults and every message are in the guide:
+Each of `members` is `{"name", "guest", "is_player"}`, with `name` null for a
+guest. A line's `is_player` says this player is in it; `player` is their best
+line, and `total` counts ranked lines. `options` takes `"top"`, `"around"` and
+`"standings"` (`"current"` or `"previous"`). Scores and ranks are ints; a
+`time` board's scores are milliseconds. `entry` is the group's line, null
+whenever nothing was stored: a board whose Repeat is First answers
+`success: true` with a null `entry` when someone in the game has played it
+before. What each call does, its defaults and every message are in the guide:
 [leaderboards](https://developer.couchgames.com/docs/leaderboards).
 
 The mock answers from boards kept in memory, by key, as the tab declares them:
@@ -317,18 +342,24 @@ The mock answers from boards kept in memory, by key, as the tab declares them:
 ```gdscript
 CouchGames.mock.leaderboards = {
     "best-time": {"name": "Best time", "number": "time", "wins": "lower",
-        "scores": [{"name": "sam", "score": 7012}]},
+        "scores": [{"name": "sam", "score": 7012},
+            {"members": ["kai", null], "score": 8100}]},
 }
 ```
 
-Only `"name"` is needed; `"number"`, `"wins"`, `"repeat"`, `"standings"`,
-`"lowest"` and `"highest"` take the platform's defaults, and `"scores"` seeds
-other players. A key that isn't there is refused as an undeclared board is.
-The mock has no calendar, so `"previous"` standings read empty. Set
-`CouchGames.mock.signed_in = false` to rehearse an anonymous player: their
-scores are kept but not ranked, and `request_sign_in()` succeeds without
-signing anyone in. On a platform build without these calls, each answers
-`success: false`, "Not available".
+Only `"name"` is needed; `"number"`, `"wins"`, `"repeat"` (`"first"`
+included), `"standings"`, `"lowest"` and `"highest"` take the platform's
+defaults, and `"scores"` seeds other groups' lines: `"members"` names them,
+null for a guest, and `"name"` is a line of one. The group that played is
+everyone on the mock's roster when the score is sent, so a run alone is a line
+of one and `CouchGames.mock.add_guest("Sam")` puts Sam in the next line; every
+roster player has an account, and every submit is a game of its own. A key
+that isn't there is refused as an undeclared board is. The mock has no
+calendar, so `"previous"` standings read empty. Set
+`CouchGames.mock.signed_in = false` to rehearse an anonymous player: they show
+as a guest, a line of theirs alone is kept but not ranked, and
+`request_sign_in()` succeeds without signing anyone in. On a platform build
+without these calls, each answers `success: false`, "Not available".
 
 ## Lobby events
 

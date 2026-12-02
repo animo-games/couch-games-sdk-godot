@@ -135,13 +135,16 @@ var mute_audio := false:
 ## Leaderboards tab declares them: {"name", "number", "wins", "repeat",
 ## "standings", "lowest", "highest", "scores"}. Only "name" is needed; the rest
 ## take the platform's defaults (points, higher, best, all-time, no range).
-## "scores" seeds other players as [{"name", "score"}]. A key that isn't here
-## answers as an undeclared board does on the platform.
+## "scores" seeds other groups' lines as [{"members", "score"}], "members" an
+## Array of names, null for a guest; {"name", "score"} is a line of one. A key
+## that isn't here answers as an undeclared board does on the platform.
 var leaderboards: Dictionary = {}
-## False rehearses an anonymous player: their scores are kept but not ranked,
-## and request_sign_in() succeeds. The mock never signs anyone in.
+## False rehearses an anonymous player: a line of theirs alone is kept but not
+## ranked, and request_sign_in() succeeds. The mock never signs anyone in.
 var signed_in := true
-var _leaderboard_scores: Dictionary = {}  # "board|standings" -> the local player's kept score
+var _leaderboard_lines: Dictionary = {}  # "board|standings" -> [{"ids", "members", "score", "set_at"}]
+var _leaderboard_played: Dictionary = {}  # "board|standings" -> {user id: true}, on a first board
+var _leaderboard_clock := 0  # orders when kept lines set their scores
 ## Every track() call since the run started, oldest first, as
 ## {"name": String, "properties": Dictionary}: what the platform would have
 ## queued. The mock sends nothing anywhere.
@@ -521,11 +524,15 @@ func get_settings() -> Dictionary:
 
 # --- Leaderboards ---
 #
-# Answers from `leaderboards`, in the platform's shapes. Daily, weekly and
-# monthly boards keep one standings here: the mock has no calendar, so
-# "previous" reads empty. A per-experience board keeps one per experience.
+# Answers from `leaderboards`, in the platform's shapes. A line belongs to the
+# group that played: everyone on the mock's roster when the score is sent, so
+# a run alone is a line of one and a run with add_guest() players is another
+# line. Every submit is a game of its own. Daily, weekly and monthly boards
+# keep one standings here: the mock has no calendar, so "previous" reads
+# empty. A per-experience board keeps one per experience.
 
 const _MAX_SCORE := 9007199254740991
+const _NOT_FIRST := "This board keeps a group's first game only, and someone in this game has played it before, so the score wasn't kept"
 
 func submit_score(board: String, score: int) -> Dictionary:
 	await _tick()
@@ -541,7 +548,16 @@ func submit_score(board: String, score: int) -> Dictionary:
 		refused.message = "The score is outside this board's believable range."
 		return refused
 	var slot := _leaderboard_slot(board, "current")
-	var kept: Variant = _leaderboard_scores.get(slot)
+	var members: Array = _players.map(func(p: Dictionary) -> Dictionary:
+		return {"id": str(p.get("userId", "")), "name": str(p.get("username", ""))})
+	var ids: Array = members.map(func(m: Dictionary) -> String: return m.id)
+	ids.sort()
+	var lines: Array = _leaderboard_lines.get_or_add(slot, [])
+	var line: Variant = null
+	for kept_line in lines:
+		if kept_line.ids == ids:
+			line = kept_line
+	var kept: Variant = line.score if line != null else null
 	var next := score
 	match str(settings.get("repeat", "best")):
 		"total":
@@ -549,13 +565,35 @@ func submit_score(board: String, score: int) -> Dictionary:
 		"best":
 			if kept != null and not _beats(settings, score, int(kept)):
 				next = int(kept)
-	_leaderboard_scores[slot] = next
+		"first":
+			# It counts only as everyone's first game here, and uses up the
+			# first game of each member who hadn't played either way.
+			var played: Dictionary = _leaderboard_played.get_or_add(slot, {})
+			var someone_played := ids.any(func(id: String) -> bool: return played.has(id))
+			for id in ids:
+				played[id] = true
+			if someone_played:
+				return {"success": true, "message": _NOT_FIRST, "entry": null, "improved": false, "ranked": false}
+	if line == null:
+		line = {"ids": ids, "members": members, "score": next, "set_at": _leaderboard_clock}
+		lines.append(line)
+		_leaderboard_clock += 1
+	elif int(kept) != next:
+		line.score = next
+		line.set_at = _leaderboard_clock
+		_leaderboard_clock += 1
+	var rank := 1
+	for other in _lines_in_order(board, settings, "current"):
+		if is_same(other, line):
+			break
+		if _line_ranked(other):
+			rank += 1
 	return {
 		"success": true,
 		"message": "",
-		"entry": {"score": next, "rank": _rank_of(settings, next)},
+		"entry": {"score": next, "rank": rank},
 		"improved": kept == null or int(kept) != next,
-		"ranked": signed_in,
+		"ranked": _line_ranked(line),
 	}
 
 
@@ -572,19 +610,19 @@ func get_leaderboard(board: String, options: Dictionary) -> Dictionary:
 		return {"success": false, "message": "Only a daily, weekly or monthly board has previous standings."}
 	var top := clampi(int(options.get("top", 10)), 0, 50)
 	var around := clampi(int(options.get("around", 0)), 0, 25)
+	# The ranked lines in rank order; the reader's best line is the first of theirs.
 	var rows: Array = []
-	if standings == "current":
-		for seeded in _seeded_in_order(settings):
-			rows.append({"name": str(seeded.get("name", "")), "score": int(seeded.get("score", 0)), "isPlayer": false})
-	var kept: Variant = _leaderboard_scores.get(_leaderboard_slot(board, standings))
 	var player: Variant = null
-	if kept != null:
-		player = {"score": int(kept), "rank": _rank_of(settings, int(kept)), "ranked": signed_in}
-		if signed_in:
-			rows.insert(int(player.rank) - 1, {"name": _local_username(), "score": int(kept), "isPlayer": true})
+	for line in _lines_in_order(board, settings, standings):
+		var ranked := _line_ranked(line)
+		var is_player: bool = line.ids.has(local_user_id)
+		if is_player and player == null:
+			player = {"score": int(line.score), "rank": rows.size() + 1, "ranked": ranked, "members": _members_of(line)}
+		if ranked:
+			rows.append({"score": int(line.score), "isPlayer": is_player, "members": _members_of(line)})
 	var entries: Array = []
 	for i in rows.size():
-		var near: bool = player != null and signed_in and absi(i - (int(player.rank) - 1)) <= around
+		var near: bool = player != null and player.ranked and absi(i - (int(player.rank) - 1)) <= around
 		if i < top or near:
 			var row: Dictionary = rows[i]
 			row["rank"] = i + 1
@@ -624,29 +662,55 @@ func _beats(settings: Dictionary, score: int, other: int) -> bool:
 	return score < other if str(settings.get("wins", "higher")) == "lower" else score > other
 
 
-## The seeded players in rank order. Ties keep the order they were listed in.
-func _seeded_in_order(settings: Dictionary) -> Array:
-	var seeded: Array = []
-	for i in settings.get("scores", []).size():
-		seeded.append([settings.scores[i], i])
-	seeded.sort_custom(func(a: Array, b: Array) -> bool:
-		var a_score := int(a[0].get("score", 0))
-		var b_score := int(b[0].get("score", 0))
-		return _beats(settings, a_score, b_score) or (a_score == b_score and a[1] < b[1]))
-	return seeded.map(func(pair: Array) -> Dictionary: return pair[0])
+## Every line in these standings, ranked or not, in rank order: the seeded
+## lines first, as they all got there first, then the kept ones. Ties rank by
+## which line set its score first; seeded ties keep the order they were listed in.
+func _lines_in_order(board: String, settings: Dictionary, standings: String) -> Array:
+	var lines: Array = []
+	if standings == "current":
+		var seeded: Array = settings.get("scores", [])
+		for i in seeded.size():
+			var names: Array = seeded[i].get("members", [seeded[i].get("name", "")])
+			lines.append({
+				"ids": [],
+				"members": names.map(func(member_name: Variant) -> Dictionary:
+					return {"id": "", "name": str(member_name) if member_name != null else null}),
+				"score": int(seeded[i].get("score", 0)),
+				"set_at": i - seeded.size(),
+			})
+	lines.append_array(_leaderboard_lines.get(_leaderboard_slot(board, standings), []))
+	lines.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return _beats(settings, a.score, b.score) or (a.score == b.score and a.set_at < b.set_at))
+	return lines
 
 
-## The place `score` takes among the seeded players, who all got there first.
-func _rank_of(settings: Dictionary, score: int) -> int:
-	var rank := 1
-	for seeded in settings.get("scores", []):
-		if not _beats(settings, score, int(seeded.get("score", 0))):
-			rank += 1
-	return rank
+## A guest has no account: a seeded member named null, or the local player
+## while `signed_in` is false. Every add_guest() player has an account.
+func _member_guest(member: Dictionary) -> bool:
+	return member.name == null or (member.id == local_user_id and not signed_in)
 
 
-func _local_username() -> String:
-	return str(ProjectSettings.get_setting(_USERNAME_SETTING, "Player 1"))
+## A line is ranked once one of its members has an account.
+func _line_ranked(line: Dictionary) -> bool:
+	return line.members.any(func(member: Dictionary) -> bool: return not _member_guest(member))
+
+
+## The platform's order: the reader first, then named members by name, then guests.
+func _members_of(line: Dictionary) -> Array:
+	var reader: Array = []
+	var named: Array = []
+	var guests: Array = []
+	for member in line.members:
+		var guest := _member_guest(member)
+		var shown := {"name": null if guest else member.name, "guest": guest, "isPlayer": member.id == local_user_id}
+		if shown.isPlayer:
+			reader.append(shown)
+		elif guest:
+			guests.append(shown)
+		else:
+			named.append(shown)
+	named.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return str(a.name) < str(b.name))
+	return reader + named + guests
 
 
 func get_experience_date() -> Variant:
