@@ -60,6 +60,34 @@ var flushed: int = 0
 ## fullscreen after the call.
 var fullscreen: bool = false
 
+## submit_score() only: the player's standing after the call, as
+## {"score": int, "rank": int}, or null when nothing was stored (every refusal,
+## and a second player's seat on a shared screen).
+var entry: Variant = null
+
+## submit_score() only: true when the call changed the player's kept score.
+var improved: bool = false
+
+## submit_score() only: false for an anonymous player, whose score is kept but
+## not ranked (`entry.rank` is then the place it would take), and for a
+## preview score.
+var ranked: bool = false
+
+## get_leaderboard() only: {"key", "name", "number", "wins", "standings"}, all
+## Strings. Empty on a failed read.
+var board: Dictionary = {}
+
+## get_leaderboard() only: the top, then the players around this one, in rank
+## order, each {"rank": int, "name": String, "score": int, "is_player": bool}.
+var entries: Array = []
+
+## get_leaderboard() only: this player's {"score": int, "rank": int,
+## "ranked": bool}, or null when they have no score in these standings.
+var player: Variant = null
+
+## get_leaderboard() only: how many players are ranked.
+var total: int = 0
+
 static func from_dict(response: Dictionary) -> CouchGamesSDKResponse:
 	var res = new()
 	res.success = response.get("success", false)
@@ -117,5 +145,41 @@ static func from_dict(response: Dictionary) -> CouchGamesSDKResponse:
 	res.flushed = int(flushed) if (flushed is int or flushed is float) else 0
 	var fullscreen: Variant = response.get("fullscreen", false)
 	res.fullscreen = fullscreen if fullscreen is bool else false
+	var improved: Variant = response.get("improved", false)
+	res.improved = improved if improved is bool else false
+	var ranked: Variant = response.get("ranked", false)
+	res.ranked = ranked if ranked is bool else false
+	var entry: Variant = response.get("entry", null)
+	if entry is Dictionary:
+		res.entry = {"score": _whole(entry.get("score")), "rank": _whole(entry.get("rank"))}
+	var board: Variant = response.get("board", null)
+	if board is Dictionary:
+		for field in ["key", "name", "number", "wins", "standings"]:
+			res.board[field] = str(board.get(field, ""))
+	var entries: Variant = response.get("entries", null)
+	if entries is Array:
+		for row in entries:
+			if row is Dictionary:
+				var is_player: Variant = row.get("isPlayer", false)
+				res.entries.append({
+					"rank": _whole(row.get("rank")),
+					"name": str(row.get("name", "")),
+					"score": _whole(row.get("score")),
+					"is_player": is_player if is_player is bool else false,
+				})
+	var player: Variant = response.get("player", null)
+	if player is Dictionary:
+		var player_ranked: Variant = player.get("ranked", false)
+		res.player = {
+			"score": _whole(player.get("score")),
+			"rank": _whole(player.get("rank")),
+			"ranked": player_ranked if player_ranked is bool else false,
+		}
+	res.total = _whole(response.get("total"))
 
 	return res
+
+
+## Numbers cross the JS bridge as floats; anything else reads as 0.
+static func _whole(value: Variant) -> int:
+	return int(value) if (value is int or value is float) else 0

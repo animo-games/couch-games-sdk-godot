@@ -131,6 +131,17 @@ var mute_audio := false:
 			return
 		mute_audio = value
 		settings_changed.emit(get_settings())
+## Boards the mock answers from, kept in memory only, by key, as the
+## Leaderboards tab declares them: {"name", "number", "wins", "repeat",
+## "standings", "lowest", "highest", "scores"}. Only "name" is needed; the rest
+## take the platform's defaults (points, higher, best, all-time, no range).
+## "scores" seeds other players as [{"name", "score"}]. A key that isn't here
+## answers as an undeclared board does on the platform.
+var leaderboards: Dictionary = {}
+## False rehearses an anonymous player: their scores are kept but not ranked,
+## and request_sign_in() succeeds. The mock never signs anyone in.
+var signed_in := true
+var _leaderboard_scores: Dictionary = {}  # "board|standings" -> the local player's kept score
 ## Every track() call since the run started, oldest first, as
 ## {"name": String, "properties": Dictionary}: what the platform would have
 ## queued. The mock sends nothing anywhere.
@@ -506,6 +517,136 @@ func can_toggle_fullscreen() -> bool:
 
 func get_settings() -> Dictionary:
 	return {"muteAudio": mute_audio}
+
+
+# --- Leaderboards ---
+#
+# Answers from `leaderboards`, in the platform's shapes. Daily, weekly and
+# monthly boards keep one standings here: the mock has no calendar, so
+# "previous" reads empty. A per-experience board keeps one per experience.
+
+const _MAX_SCORE := 9007199254740991
+
+func submit_score(board: String, score: int) -> Dictionary:
+	await _tick()
+	var refused := {"success": false, "message": "", "entry": null, "improved": false, "ranked": false}
+	if not leaderboards.has(board):
+		refused.message = "There's no board with the key %s in this game." % board
+		return refused
+	if score < 0 or score > _MAX_SCORE:
+		refused.message = "The score must be a whole number from 0 to 9007199254740991."
+		return refused
+	var settings: Dictionary = leaderboards[board]
+	if (settings.has("lowest") and score < int(settings.lowest)) or (settings.has("highest") and score > int(settings.highest)):
+		refused.message = "The score is outside this board's believable range."
+		return refused
+	var slot := _leaderboard_slot(board, "current")
+	var kept: Variant = _leaderboard_scores.get(slot)
+	var next := score
+	match str(settings.get("repeat", "best")):
+		"total":
+			next = score + (int(kept) if kept != null else 0)
+		"best":
+			if kept != null and not _beats(settings, score, int(kept)):
+				next = int(kept)
+	_leaderboard_scores[slot] = next
+	return {
+		"success": true,
+		"message": "",
+		"entry": {"score": next, "rank": _rank_of(settings, next)},
+		"improved": kept == null or int(kept) != next,
+		"ranked": signed_in,
+	}
+
+
+func get_leaderboard(board: String, options: Dictionary) -> Dictionary:
+	await _tick()
+	if not leaderboards.has(board):
+		return {"success": false, "message": "There's no board with the key %s in this game." % board}
+	var settings: Dictionary = leaderboards[board]
+	var standings := str(options.get("standings", "current"))
+	if not standings in ["current", "previous"]:
+		return {"success": false, "message": "Invalid leaderboard options"}
+	var period := str(settings.get("standings", "all-time"))
+	if standings == "previous" and period in ["all-time", "per-experience"]:
+		return {"success": false, "message": "Only a daily, weekly or monthly board has previous standings."}
+	var top := clampi(int(options.get("top", 10)), 0, 50)
+	var around := clampi(int(options.get("around", 0)), 0, 25)
+	var rows: Array = []
+	if standings == "current":
+		for seeded in _seeded_in_order(settings):
+			rows.append({"name": str(seeded.get("name", "")), "score": int(seeded.get("score", 0)), "isPlayer": false})
+	var kept: Variant = _leaderboard_scores.get(_leaderboard_slot(board, standings))
+	var player: Variant = null
+	if kept != null:
+		player = {"score": int(kept), "rank": _rank_of(settings, int(kept)), "ranked": signed_in}
+		if signed_in:
+			rows.insert(int(player.rank) - 1, {"name": _local_username(), "score": int(kept), "isPlayer": true})
+	var entries: Array = []
+	for i in rows.size():
+		var near: bool = player != null and signed_in and absi(i - (int(player.rank) - 1)) <= around
+		if i < top or near:
+			var row: Dictionary = rows[i]
+			row["rank"] = i + 1
+			entries.append(row)
+	return _round_trip({
+		"success": true,
+		"message": "",
+		"board": {
+			"key": board,
+			"name": str(settings.get("name", board)),
+			"number": str(settings.get("number", "points")),
+			"wins": str(settings.get("wins", "higher")),
+			"standings": period,
+		},
+		"entries": entries,
+		"player": player,
+		"total": rows.size(),
+	})
+
+
+## The mock has no sign-in dialog: it answers as the platform does once its
+## dialog is open, and leaves `signed_in` as it was.
+func request_sign_in() -> Dictionary:
+	await _tick()
+	if signed_in:
+		return {"success": false, "message": "Already signed in"}
+	return {"success": true, "message": ""}
+
+
+func _leaderboard_slot(board: String, standings: String) -> String:
+	if str(leaderboards[board].get("standings", "all-time")) == "per-experience":
+		return board + "|" + _current_experience_id
+	return board + "|" + standings
+
+
+func _beats(settings: Dictionary, score: int, other: int) -> bool:
+	return score < other if str(settings.get("wins", "higher")) == "lower" else score > other
+
+
+## The seeded players in rank order. Ties keep the order they were listed in.
+func _seeded_in_order(settings: Dictionary) -> Array:
+	var seeded: Array = []
+	for i in settings.get("scores", []).size():
+		seeded.append([settings.scores[i], i])
+	seeded.sort_custom(func(a: Array, b: Array) -> bool:
+		var a_score := int(a[0].get("score", 0))
+		var b_score := int(b[0].get("score", 0))
+		return _beats(settings, a_score, b_score) or (a_score == b_score and a[1] < b[1]))
+	return seeded.map(func(pair: Array) -> Dictionary: return pair[0])
+
+
+## The place `score` takes among the seeded players, who all got there first.
+func _rank_of(settings: Dictionary, score: int) -> int:
+	var rank := 1
+	for seeded in settings.get("scores", []):
+		if not _beats(settings, score, int(seeded.get("score", 0))):
+			rank += 1
+	return rank
+
+
+func _local_username() -> String:
+	return str(ProjectSettings.get_setting(_USERNAME_SETTING, "Player 1"))
 
 
 func get_experience_date() -> Variant:
