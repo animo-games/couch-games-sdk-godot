@@ -332,9 +332,10 @@ guest. A line's `is_player` says this player is in it; `player` is their best
 line, and `total` counts ranked lines. `options` takes `"top"`, `"around"` and
 `"standings"` (`"current"` or `"previous"`). Scores and ranks are ints; a
 `time` board's scores are milliseconds. `entry` is the group's line, null
-whenever nothing was stored: a board whose Repeat is First answers
-`success: true` with a null `entry` when someone in the game has played it
-before. What each call does, its defaults and every message are in the guide:
+whenever nothing was stored. On a board whose Repeat is First, the same group
+playing again gets its first line back unchanged (`improved` false); a new
+group with someone who has played it before answers `success: true` with a
+null `entry`. What each call does, its defaults and every message are in the guide:
 [leaderboards](https://developer.couchgames.com/docs/leaderboards).
 
 The mock answers from boards kept in memory, by key, as the tab declares them:
@@ -353,7 +354,7 @@ defaults, and `"scores"` seeds other groups' lines: `"members"` names them,
 null for a guest, and `"name"` is a line of one. The group that played is
 everyone on the mock's roster when the score is sent, so a run alone is a line
 of one and `CouchGames.mock.add_guest("Sam")` puts Sam in the next line; every
-roster player has an account, and every submit is a game of its own. A key
+roster player has an account. A key
 that isn't there is refused as an undeclared board is. The mock has no
 calendar, so `"previous"` standings read empty. Set
 `CouchGames.mock.signed_in = false` to rehearse an anonymous player: they show

@@ -166,6 +166,8 @@ func _run() -> void:
 	mock.leaderboards["first-run"] = {"name": "First run", "repeat": "first"}
 	var counted := Response.from_dict(await mock.submit_score("first-run", 40))
 	_check(counted.success and counted.entry == {"score": 40, "rank": 1}, "a first board keeps a group's first game")
+	var replayed := Response.from_dict(await mock.submit_score("first-run", 10))
+	_check(replayed.success and replayed.error == "" and replayed.entry == {"score": 40, "rank": 1} and not replayed.improved, "the same group playing again gets its first line back unchanged")
 	mock.remove_player(bo_id)
 	var not_first := Response.from_dict(await mock.submit_score("first-run", 90))
 	_check(not_first.success and not_first.entry == null and not not_first.improved and not not_first.ranked and not_first.error == "This board keeps a group's first game only, and someone in this game has played it before, so the score wasn't kept", "a first board doesn't count a game anyone in it has played")

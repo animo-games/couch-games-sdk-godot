@@ -527,7 +527,7 @@ func get_settings() -> Dictionary:
 # Answers from `leaderboards`, in the platform's shapes. A line belongs to the
 # group that played: everyone on the mock's roster when the score is sent, so
 # a run alone is a line of one and a run with add_guest() players is another
-# line. Every submit is a game of its own. Daily, weekly and monthly boards
+# line. Daily, weekly and monthly boards
 # keep one standings here: the mock has no calendar, so "previous" reads
 # empty. A per-experience board keeps one per experience.
 
@@ -566,14 +566,18 @@ func submit_score(board: String, score: int) -> Dictionary:
 			if kept != null and not _beats(settings, score, int(kept)):
 				next = int(kept)
 		"first":
-			# It counts only as everyone's first game here, and uses up the
-			# first game of each member who hadn't played either way.
-			var played: Dictionary = _leaderboard_played.get_or_add(slot, {})
-			var someone_played := ids.any(func(id: String) -> bool: return played.has(id))
-			for id in ids:
-				played[id] = true
-			if someone_played:
-				return {"success": true, "message": _NOT_FIRST, "entry": null, "improved": false, "ranked": false}
+			# The same group playing again gets its first line back unchanged.
+			# Otherwise it counts only as everyone's first game here, and uses
+			# up the first game of each member who hadn't played either way.
+			if kept != null:
+				next = int(kept)
+			else:
+				var played: Dictionary = _leaderboard_played.get_or_add(slot, {})
+				var someone_played := ids.any(func(id: String) -> bool: return played.has(id))
+				for id in ids:
+					played[id] = true
+				if someone_played:
+					return {"success": true, "message": _NOT_FIRST, "entry": null, "improved": false, "ranked": false}
 	if line == null:
 		line = {"ids": ids, "members": members, "score": next, "set_at": _leaderboard_clock}
 		lines.append(line)
