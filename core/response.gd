@@ -60,16 +60,17 @@ var flushed: int = 0
 ## fullscreen after the call.
 var fullscreen: bool = false
 
-## submit_score() only: the player's standing after the call, as
+## submit_score() only: the line of the group that played, after the call, as
 ## {"score": int, "rank": int}, or null when nothing was stored (every refusal,
-## and a second player's seat on a shared screen).
+## a game a `first` board didn't count, and a second player's seat on a shared
+## screen).
 var entry: Variant = null
 
-## submit_score() only: true when the call changed the player's kept score.
+## submit_score() only: true when the call changed the line's kept score.
 var improved: bool = false
 
-## submit_score() only: false for an anonymous player, whose score is kept but
-## not ranked (`entry.rank` is then the place it would take), and for a
+## submit_score() only: false for a line of guests only, whose score is kept
+## but not ranked (`entry.rank` is then the place it would take), and for a
 ## preview score.
 var ranked: bool = false
 
@@ -77,15 +78,20 @@ var ranked: bool = false
 ## Strings. Empty on a failed read.
 var board: Dictionary = {}
 
-## get_leaderboard() only: the top, then the players around this one, in rank
-## order, each {"rank": int, "name": String, "score": int, "is_player": bool}.
+## get_leaderboard() only: the top lines, then the lines around this player's
+## best, in rank order, each {"rank": int, "score": int, "is_player": bool,
+## "members": Array}. A line is the group that played; `is_player` is true when
+## this player is in it. Each member is {"name": String or null for a guest,
+## "guest": bool, "is_player": bool}: this player first, then named members by
+## name, then guests.
 var entries: Array = []
 
-## get_leaderboard() only: this player's {"score": int, "rank": int,
-## "ranked": bool}, or null when they have no score in these standings.
+## get_leaderboard() only: this player's best line, {"score": int, "rank": int,
+## "ranked": bool, "members": Array}, or null when they have none in these
+## standings.
 var player: Variant = null
 
-## get_leaderboard() only: how many players are ranked.
+## get_leaderboard() only: how many lines are ranked.
 var total: int = 0
 
 static func from_dict(response: Dictionary) -> CouchGamesSDKResponse:
@@ -163,9 +169,9 @@ static func from_dict(response: Dictionary) -> CouchGamesSDKResponse:
 				var is_player: Variant = row.get("isPlayer", false)
 				res.entries.append({
 					"rank": _whole(row.get("rank")),
-					"name": str(row.get("name", "")),
 					"score": _whole(row.get("score")),
 					"is_player": is_player if is_player is bool else false,
+					"members": _members(row.get("members")),
 				})
 	var player: Variant = response.get("player", null)
 	if player is Dictionary:
@@ -174,10 +180,29 @@ static func from_dict(response: Dictionary) -> CouchGamesSDKResponse:
 			"score": _whole(player.get("score")),
 			"rank": _whole(player.get("rank")),
 			"ranked": player_ranked if player_ranked is bool else false,
+			"members": _members(player.get("members")),
 		}
 	res.total = _whole(response.get("total"))
 
 	return res
+
+
+## A line's members as {"name": String or null, "guest": bool, "is_player":
+## bool}; anything that isn't an Array reads as none.
+static func _members(value: Variant) -> Array:
+	var members: Array = []
+	if value is Array:
+		for member in value:
+			if member is Dictionary:
+				var member_name: Variant = member.get("name")
+				var guest: Variant = member.get("guest", false)
+				var is_player: Variant = member.get("isPlayer", false)
+				members.append({
+					"name": member_name if member_name is String else null,
+					"guest": guest if guest is bool else false,
+					"is_player": is_player if is_player is bool else false,
+				})
+	return members
 
 
 ## Numbers cross the JS bridge as floats; anything else reads as 0.
