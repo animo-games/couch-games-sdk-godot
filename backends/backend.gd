@@ -268,6 +268,18 @@ func set_game_metadata(_category: String, _key: String, _value: Variant) -> Dict
 	return _not_implemented()
 
 
+func get_shared_metadata() -> Dictionary:
+	return _not_implemented()
+
+
+func set_shared_metadata(_category: String, _key: String, _value: Variant) -> Dictionary:
+	return _not_implemented()
+
+
+func delete_shared_metadata(_category: String, _key: String) -> Dictionary:
+	return _not_implemented()
+
+
 func unlock_achievement(_key: String) -> Dictionary:
 	return _not_implemented()
 
