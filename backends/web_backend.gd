@@ -570,6 +570,33 @@ func set_game_metadata(category: String, key: String, value: Variant) -> Diction
 	return _js_to_dict(await _await_promise(sdk.setGameMetadata(category, key, value)))
 
 
+func get_shared_metadata() -> Dictionary:
+	var sdk = _get_sdk()
+	if not sdk:
+		return {"success": false, "error": "SDK not available"}
+	if sdk.getSharedMetadata == null:
+		return {"success": false, "error": "This platform build does not support getSharedMetadata"}
+	return _js_to_dict(await _await_promise(sdk.getSharedMetadata()))
+
+
+func set_shared_metadata(category: String, key: String, value: Variant) -> Dictionary:
+	var sdk = _get_sdk()
+	if not sdk:
+		return {"success": false, "error": "SDK not available"}
+	if sdk.setSharedMetadata == null:
+		return {"success": false, "error": "This platform build does not support setSharedMetadata"}
+	return _js_to_dict(await _await_promise(sdk.setSharedMetadata(category, key, _variant_to_js(value))))
+
+
+func delete_shared_metadata(category: String, key: String) -> Dictionary:
+	var sdk = _get_sdk()
+	if not sdk:
+		return {"success": false, "error": "SDK not available"}
+	if sdk.deleteSharedMetadata == null:
+		return {"success": false, "error": "This platform build does not support deleteSharedMetadata"}
+	return _js_to_dict(await _await_promise(sdk.deleteSharedMetadata(category, key)))
+
+
 func unlock_achievement(key: String) -> Dictionary:
 	var sdk = _get_sdk()
 	if not sdk:

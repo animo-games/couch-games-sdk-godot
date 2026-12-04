@@ -106,6 +106,7 @@ var simulate_load_unavailable := false
 var simulate_host_authoritative := false
 var _session_stats: Dictionary = {"cumulativeGameplayTimeMs": 0.0, "gameplayCompleted": false}
 var _metadata: Dictionary = {}
+var _shared_metadata: Dictionary = {}
 var simulate_achievements_unavailable := false
 var simulate_achievement_pending := false
 var simulate_achievement_store_failure := false
@@ -262,6 +263,7 @@ func reset_persistence() -> void:
 	_save_corrupt = false
 	_session_stats = {"cumulativeGameplayTimeMs": 0.0, "gameplayCompleted": false}
 	_metadata = {}
+	_shared_metadata = {}
 	_achievements = {}
 	_campaign_completed = false
 	tracked_events = []
@@ -849,35 +851,12 @@ func get_game_metadata() -> Dictionary:
 
 func set_game_metadata(category: String, key: String, value: Variant) -> Dictionary:
 	await _tick()
-	var stored: Variant = _round_trip(value)
-	if not (_metadata.get(category) is Dictionary):
-		_metadata[category] = {}
-	_metadata[category][key] = stored
-	# Root-level spread mirrors the platform's cache shape (back-compat reads).
-	_metadata[key] = stored
-	_write_json("metadata.json", _metadata)
-	return {"success": true, "payload": _round_trip(_metadata)}
+	return _apply_metadata_set(_metadata, "metadata.json", category, key, value)
 
 
 func delete_game_metadata(category: String, key: String) -> Dictionary:
 	await _tick()
-	var bucket: Variant = _metadata.get(category)
-	if bucket is Dictionary:
-		bucket.erase(key)
-		# A category left with no keys disappears, as on the platform.
-		if bucket.is_empty():
-			_metadata.erase(category)
-	# The root mirror goes too, unless another category still holds that key.
-	var still_held := false
-	for other in _metadata.keys():
-		if _metadata[other] is Dictionary and (_metadata[other] as Dictionary).has(key):
-			_metadata[key] = _metadata[other][key]
-			still_held = true
-			break
-	if not still_held:
-		_metadata.erase(key)
-	_write_json("metadata.json", _metadata)
-	return {"success": true, "message": "", "payload": _round_trip(_metadata)}
+	return _apply_metadata_delete(_metadata, "metadata.json", category, key)
 
 
 func clear_game_metadata() -> Dictionary:
@@ -885,6 +864,58 @@ func clear_game_metadata() -> Dictionary:
 	_metadata = {}
 	_write_json("metadata.json", _metadata)
 	return {"success": true, "message": ""}
+
+
+func get_shared_metadata() -> Dictionary:
+	await _tick()
+	return {"success": true, "payload": _round_trip(_shared_metadata)}
+
+
+func set_shared_metadata(category: String, key: String, value: Variant) -> Dictionary:
+	await _tick()
+	return _apply_metadata_set(_shared_metadata, "shared_metadata.json", category, key, value)
+
+
+func delete_shared_metadata(category: String, key: String) -> Dictionary:
+	await _tick()
+	return _apply_metadata_delete(_shared_metadata, "shared_metadata.json", category, key)
+
+
+func _apply_metadata_set(store: Dictionary, file_name: String, category: String, key: String, value: Variant) -> Dictionary:
+	if category.is_empty() or key.is_empty() or category in ["__proto__", "constructor", "prototype"] or key in ["__proto__", "constructor", "prototype"]:
+		return {"success": false, "error": "Invalid metadata category or key"}
+	var stored: Variant = _round_trip(value)
+	if not (store.get(category) is Dictionary):
+		store[category] = {}
+	store[category][key] = stored
+	# Root-level spread mirrors the platform's cache shape (back-compat reads).
+	store[key] = stored
+	_write_json(file_name, store)
+	return {"success": true, "message": "", "payload": _round_trip(store)}
+
+
+func _apply_metadata_delete(store: Dictionary, file_name: String, category: String, key: String) -> Dictionary:
+	if category.is_empty() or key.is_empty() or category in ["__proto__", "constructor", "prototype"] or key in ["__proto__", "constructor", "prototype"]:
+		return {"success": false, "error": "Invalid metadata category or key"}
+	var bucket: Variant = store.get(category)
+	if bucket is Dictionary:
+		bucket.erase(key)
+		# A category left with no keys disappears, as on the platform.
+		if bucket.is_empty():
+			store.erase(category)
+	# The root mirror goes too, unless another category still holds that key.
+	var still_held := false
+	for other in store.keys():
+		if other == key:
+			continue
+		if store[other] is Dictionary and (store[other] as Dictionary).has(key):
+			store[key] = store[other][key]
+			still_held = true
+			break
+	if not still_held:
+		store.erase(key)
+	_write_json(file_name, store)
+	return {"success": true, "message": "", "payload": _round_trip(store)}
 
 
 func track(event_name: String, properties: Dictionary) -> void:
@@ -1148,6 +1179,7 @@ func _load_persisted() -> void:
 	_session_stats = _read_json("session_stats.json",
 		{"cumulativeGameplayTimeMs": 0.0, "gameplayCompleted": false})
 	_metadata = _read_json("metadata.json", {})
+	_shared_metadata = _read_json("shared_metadata.json", {})
 	_achievements = _read_json("achievements.json", {})
 	_campaign_completed = _read_json("campaign.json", {}).get("completed", false) == true
 

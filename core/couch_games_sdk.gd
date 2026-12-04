@@ -425,6 +425,26 @@ func clear_game_metadata() -> CouchGamesSDKResponse:
 	return CouchGamesSDKResponse.from_dict(await _backend.clear_game_metadata())
 
 
+## Reads the player's developer-wide shared metadata across all of this
+## developer's games. Requires platform support; fails for games without a
+## developer.
+func get_shared_metadata() -> CouchGamesSDKResponse:
+	return CouchGamesSDKResponse.from_dict(await _backend.get_shared_metadata())
+
+
+## Writes one key to the player's developer-wide shared metadata. Last write
+## wins; use category namespaces (such as `tapestry`/`tutorial`) to avoid
+## collisions across games.
+func set_shared_metadata(category: String, key: String, value: Variant) -> CouchGamesSDKResponse:
+	return CouchGamesSDKResponse.from_dict(await _backend.set_shared_metadata(category, key, value))
+
+
+## Removes one key from the player's developer-wide shared metadata. A category
+## left with no keys disappears. There is intentionally no clear-all helper.
+func delete_shared_metadata(category: String, key: String) -> CouchGamesSDKResponse:
+	return CouchGamesSDKResponse.from_dict(await _backend.delete_shared_metadata(category, key))
+
+
 ## Queues an optional gameplay event for your own analysis. Never fails; the
 ## platform sends the queue every 5 seconds or at 25 events. `properties` is a
 ## flat Dictionary of Strings, numbers, bools and nulls (at most 32 keys).

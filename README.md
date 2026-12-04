@@ -230,6 +230,13 @@ What each one does is in the guide:
 answers `flush_saves()` with nothing waiting, and keeps every `track()` call in
 `CouchGames.mock.tracked_events` instead of sending it.
 
+`get_shared_metadata()`, `set_shared_metadata(category, key, value)`, and
+`delete_shared_metadata(category, key)` read and write metadata shared across all
+of your games for that player (there is intentionally no clear-all;
+`clear_game_metadata()` clears only the current game's metadata). Shared
+metadata requires platform support and a game with a developer, returning a
+failure response on older platform builds or games without one.
+
 ## Fullscreen and mute
 
 A fullscreen button in your own UI asks for the platform's fullscreen, the play
@@ -1054,7 +1061,7 @@ Full parameter and response semantics live in the [developer guide](https://deve
 | Area | Godot members |
 | --- | --- |
 | Gameplay & stats | `gameplay_start()`, `gameplay_end()`, `get_session_stats()` |
-| Experience & metadata | `get_experience_date()`, `get_game_metadata()`, `set_game_metadata(category, key, value)` |
+| Experience & metadata | `get_experience_date()`, `get_game_metadata()`, `set_game_metadata(category, key, value)`, `get_shared_metadata()`, `set_shared_metadata(category, key, value)`, `delete_shared_metadata(category, key)` |
 | Achievements | `unlock_achievement(key)`, `get_achievements()` |
 | Play modes | `get_play_mode()`, `get_share_code()`, `is_joining()`, `play_mode_selected(mode, code)` |
 | WebRTC signaling | `webrtc.send_signal(peer_id, data)`, `webrtc.request_peers()`, signals `webrtc.signal_received`, `webrtc.peer_joined`, `webrtc.peer_left`, `webrtc.peer_exists`, `webrtc.signaling_closed`, `webrtc.peers_updated` |
