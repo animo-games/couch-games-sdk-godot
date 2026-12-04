@@ -950,7 +950,7 @@ Beside the calls in the guide, `CouchGames.webrtc` has helpers of its own:
 | Member | What it's for |
 | --- | --- |
 | `room_id_for_code(code)` | The signaling room id for a share code, so host and guest land in the same room; it normalizes with `normalize_room_code(code)` (upper case, no spaces) |
-| `local_peer_id`, `is_signaling_connected()` | Your peer id (the lobby `userId`) after a connect, and whether the socket is open |
+| `local_peer_id`, `room_id`, `is_signaling_connected()` | Your peer id (the lobby `userId`) and signaling room id after a connect, and whether the socket is open |
 | `get_present_peers()` | The peers in the room right now, never including you |
 | `is_path_probe_available()`, `get_connection_paths()`, `get_connection_state_events()` | Diagnostics: which network path each WebRTC connection took (UDP or TCP, relayed or not) and how its state changed. Web exports only; read them at diagnostics rate, never per frame |
 
@@ -1019,3 +1019,42 @@ The same SDK now supports an optional runtime-selected Steam adapter and
 `CouchGames.achievements`. See [Steam setup, dependency pin, API contracts,
 tests, and open live acceptance gates](docs/steam.md). Existing Couch, mock,
 local relay, and Web APIs remain available.
+
+### Backend initialization and retry
+
+| Member | What it's for |
+| --- | --- |
+| `initialization_state`, `initialization_state_changed(state)` | Current lifecycle state (`"initializing"`, `"ready"`, `"degraded"`, `"failed"`) and signal emitted on transitions |
+| `initialization_error`, `initialization_error_code` | Raw provider failure text and stable error code (`"steam-not-running"`, `"timeout"`, `"no-platform"`, etc.) |
+| `initialization_timeout_ms` | Default `init()` timeout in ms (`10000`, overridable via `couch_games/initialization_timeout_ms`) |
+| `can_retry_init()`, `retry_init()` | Returns whether the failure is retryable (e.g. Steam not running yet) and re-runs `init()` when it is |
+| `get_user_error_message()` | Player-facing message for `initialization_error_code` (empty when not failed) |
+| `supports(capability)`, `capabilities_changed` | Checks current provider capability availability (while `"ready"` or `"degraded"`) and signals capability updates |
+| `select_backend(...)` | Static pure backend-selection policy returning `"couch"`, `"steam"`, `"local"`, `"mock"`, or `"none"` |
+
+See [docs/steam.md](docs/steam.md#initialization-and-failure-codes) for error codes and retry semantics.
+
+### Lobby lifecycle and send status
+
+`CouchGames.lobby` exposes backend-agnostic lobby membership, invite, and link-status members (see [docs/steam.md](docs/steam.md#lobbies-events-sessions-and-ui) and [docs/connections.md](docs/connections.md#link-gaps-transport_gappeer_id-reason)):
+
+| Member | What it's for |
+| --- | --- |
+| `lobby_id`, `get_backend_name()` | Active backend lobby id (empty when idle) and active lobby backend name (`"steam"` or `""`) |
+| `leave()`, `open_invite_overlay()` | Leaves the active backend lobby, or opens the provider's invite overlay (`CouchGamesSDKResponse`) |
+| `consume_join_request()`, `join_requested(lobby_id)` | Consumes a pending launch/invite join request id, or receives live join requests |
+| `try_send_event(event, data, target)` | Like `send_event()`, returns provider acceptance (`bool`) after validating JSON payload and target |
+| `state_changed(state)`, `operation_failed(code, message)` | Signals emitted on lobby state transitions and failed membership operations |
+| `event_send_failed(code, message, peer_id)`, `transport_gap(peer_id, reason)` | Signals emitted when a send fails validation/delivery or the underlying link reports a gap |
+
+## Platform calls quick reference
+
+Full parameter and response semantics live in the [developer guide](https://developer.couchgames.com/docs). The Godot names not shown in the examples above:
+
+| Area | Godot members |
+| --- | --- |
+| Gameplay & stats | `gameplay_start()`, `gameplay_end()`, `get_session_stats()` |
+| Experience & metadata | `get_experience_date()`, `get_game_metadata()`, `set_game_metadata(category, key, value)` |
+| Achievements | `unlock_achievement(key)`, `get_achievements()` |
+| Play modes | `get_play_mode()`, `get_share_code()`, `is_joining()`, `play_mode_selected(mode, code)` |
+| WebRTC signaling | `webrtc.send_signal(peer_id, data)`, `webrtc.request_peers()`, signals `webrtc.signal_received`, `webrtc.peer_joined`, `webrtc.peer_left`, `webrtc.peer_exists`, `webrtc.signaling_closed`, `webrtc.peers_updated` |

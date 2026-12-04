@@ -1,0 +1,16 @@
+{
+  "plumbing": [
+    "setup",
+    "claim_connection_handler",
+    "release_connection_handler",
+    "adopt_signaling",
+    "get_url",
+    "MOUNT_DIR",
+    "SHARED_MOUNT_DIR",
+    "PACK_EXTENSIONS",
+    "STALL_TIMEOUT_MS",
+    "canonical_build_path",
+    "canonical_shared_path",
+    "backend_override"
+  ]
+}
