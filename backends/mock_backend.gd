@@ -882,7 +882,7 @@ func delete_shared_metadata(category: String, key: String) -> Dictionary:
 
 
 func _apply_metadata_set(store: Dictionary, file_name: String, category: String, key: String, value: Variant) -> Dictionary:
-	if category.is_empty() or key.is_empty() or category in ["__proto__", "constructor", "prototype"] or key in ["__proto__", "constructor", "prototype"]:
+	if category in ["__proto__", "constructor", "prototype"] or key in ["__proto__", "constructor", "prototype"]:
 		return {"success": false, "error": "Invalid metadata category or key"}
 	var stored: Variant = _round_trip(value)
 	if not (store.get(category) is Dictionary):
@@ -895,7 +895,7 @@ func _apply_metadata_set(store: Dictionary, file_name: String, category: String,
 
 
 func _apply_metadata_delete(store: Dictionary, file_name: String, category: String, key: String) -> Dictionary:
-	if category.is_empty() or key.is_empty() or category in ["__proto__", "constructor", "prototype"] or key in ["__proto__", "constructor", "prototype"]:
+	if category in ["__proto__", "constructor", "prototype"] or key in ["__proto__", "constructor", "prototype"]:
 		return {"success": false, "error": "Invalid metadata category or key"}
 	var bucket: Variant = store.get(category)
 	if bucket is Dictionary:

@@ -426,21 +426,22 @@ func clear_game_metadata() -> CouchGamesSDKResponse:
 
 
 ## Reads the player's developer-wide shared metadata across all of this
-## developer's games. Requires platform support; fails for games without a
-## developer.
+## developer's games. Fails on platform builds without shared metadata
+## support; for a game without a developer it succeeds with an empty `payload`.
 func get_shared_metadata() -> CouchGamesSDKResponse:
 	return CouchGamesSDKResponse.from_dict(await _backend.get_shared_metadata())
 
 
 ## Writes one key to the player's developer-wide shared metadata. Last write
 ## wins; use category namespaces (such as `tapestry`/`tutorial`) to avoid
-## collisions across games.
+## collisions across games. Fails for games without a developer.
 func set_shared_metadata(category: String, key: String, value: Variant) -> CouchGamesSDKResponse:
 	return CouchGamesSDKResponse.from_dict(await _backend.set_shared_metadata(category, key, value))
 
 
 ## Removes one key from the player's developer-wide shared metadata. A category
 ## left with no keys disappears. There is intentionally no clear-all helper.
+## Fails for games without a developer.
 func delete_shared_metadata(category: String, key: String) -> CouchGamesSDKResponse:
 	return CouchGamesSDKResponse.from_dict(await _backend.delete_shared_metadata(category, key))
 

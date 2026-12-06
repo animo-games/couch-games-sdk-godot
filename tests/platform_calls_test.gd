@@ -78,6 +78,12 @@ func _run() -> void:
 	_check(not Response.from_dict(bare_shared.get_shared_metadata()).success and not Response.from_dict(bare_shared.set_shared_metadata("a", "b", "c")).success and not Response.from_dict(bare_shared.delete_shared_metadata("a", "b")).success, "bare backend reports shared metadata unavailable")
 	bare_shared.free()
 
+	var empty_category := Response.from_dict(await mock.set_game_metadata("", "k", "v"))
+	var empty_key := Response.from_dict(await mock.set_shared_metadata("cat", "", "v"))
+	_check(empty_category.success and empty_key.success, "metadata accepts an empty category or key, as the platform does")
+	await mock.clear_game_metadata()
+	await mock.delete_shared_metadata("cat", "")
+
 	mock.track("level_start", {"level": 3})
 	mock.track("level_complete", {})
 	await mock.flush_telemetry()
