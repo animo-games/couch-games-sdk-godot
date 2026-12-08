@@ -233,9 +233,17 @@ answers `flush_saves()` with nothing waiting, and keeps every `track()` call in
 `get_shared_metadata()`, `set_shared_metadata(category, key, value)`, and
 `delete_shared_metadata(category, key)` read and write metadata shared across all
 of your games for that player (there is intentionally no clear-all;
-`clear_game_metadata()` clears only the current game's metadata). Shared
-metadata requires platform support and a game with a developer, returning a
-failure response on older platform builds or games without one.
+`clear_game_metadata()` clears only the current game's metadata). Every shared
+call fails on older platform builds without shared metadata support. For a game
+without a developer, `get_shared_metadata()` succeeds with an empty payload, and
+`set_shared_metadata()` and `delete_shared_metadata()` fail with "This game has
+no shared metadata". Values sit under their category, so read
+`payload[category][key]`:
+
+```gdscript
+var shared := await CouchGames.get_shared_metadata()
+var tutorial = shared.payload.get("tapestry", {}).get("tutorial")
+```
 
 ## Fullscreen and mute
 
