@@ -746,7 +746,9 @@ func experience_list_files() -> PackedStringArray:
 
 
 func experience_get_file_url(file_name: String) -> String:
-	if file_name.is_empty() or file_name != file_name.get_file():
+	if file_name.is_empty() or file_name == "." or file_name == ".." \
+			or file_name != file_name.get_file() \
+			or file_name.ends_with(".import") or file_name.ends_with(".remap"):
 		return ""
 	var path := _experience_files_dir().path_join(file_name)
 	if not FileAccess.file_exists(path):

@@ -152,9 +152,9 @@ def main() -> int:
             )
 
     for key, target in sorted(raw_overrides.items()):
-        if not isinstance(target, str) or not target:
+        if not isinstance(key, str) or not key or not isinstance(target, str) or not target:
             problems.append(
-                f"sdk-surface.json overrides entry '{key}' must map to a non-empty string"
+                f"sdk-surface.json overrides entry '{key}' must have a non-empty key and string target"
             )
             continue
         if target not in all_members and target not in all_qualified:

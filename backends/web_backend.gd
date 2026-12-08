@@ -161,9 +161,7 @@ func experience_get_file_url(file_name: String) -> String:
 	if api == null or api.getFileURL == null:
 		return ""
 	var url = api.getFileURL(file_name)
-	if url == null:
-		return ""
-	return str(url)
+	return url if url is String else ""
 
 
 func experience_get_file(file_name: String) -> Dictionary:
