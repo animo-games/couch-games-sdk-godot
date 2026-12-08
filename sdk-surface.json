@@ -12,5 +12,8 @@
     "canonical_build_path",
     "canonical_shared_path",
     "backend_override"
-  ]
+  ],
+  "overrides": {
+    "onExperienceChanged": "EXPERIENCE_CHANGED_EVENT"
+  }
 }

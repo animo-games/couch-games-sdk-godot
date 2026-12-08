@@ -776,10 +776,13 @@ var text    := await CouchGames.experience.get_file_text("notes.txt")
 var config  := await CouchGames.experience.get_file_json("rules.json")
 var names   := CouchGames.experience.list_files()
 var has_it  := CouchGames.experience.has_file("rules.json")
+var url     := CouchGames.experience.get_file_url("sprite.png")
 ```
 
 An `await` resolves whether the download finished before or after you asked.
 On failure you get an empty result and a pushed error naming the cause.
+`get_file_url()` is synchronous, returns `""` without pushing an error when the
+file is absent, and returns a local file path under the mock.
 
 Off-platform, the mock backend serves these from a directory in your project
 (`couch_games/mock/experience_files_dir`, default `res://experience_files`), so
@@ -850,6 +853,7 @@ func _ready() -> void:
 
     # This is a manifest-resolved immutable URL, not root + filename.
     var url := await CouchGames.game.get_shared_file_url("audio/theme.ogg")
+    var info := await CouchGames.game.get_shared_file_info("audio/theme.ogg") # {"success", "error", "url", "sha256", "size", "local_path"}
     var bytes := await CouchGames.game.get_shared_file("audio/theme.ogg")
 
     if await CouchGames.game.load_shared_pack("packs/common.pck"):

@@ -129,6 +129,10 @@ def main() -> int:
 
     config = json.loads(config_path.read_text(encoding="utf-8"))
     plumbing = set(config.get("plumbing", []))
+    raw_overrides = config.get("overrides", {})
+    if not isinstance(raw_overrides, dict):
+        print("sdk-surface.json 'overrides' must be a JSON object", file=sys.stderr)
+        return 2
     surface = extract_surface(root)
     namespaces = {ns for ns in surface if ns}
     all_members = {member for members in surface.values() for member in members}
@@ -145,6 +149,17 @@ def main() -> int:
         if entry not in all_members and entry not in all_qualified:
             problems.append(
                 f"sdk-surface.json plumbing entry '{entry}' does not exist in extracted GDScript surface"
+            )
+
+    for key, target in sorted(raw_overrides.items()):
+        if not isinstance(key, str) or not key or not isinstance(target, str) or not target:
+            problems.append(
+                f"sdk-surface.json overrides entry '{key}' must have a non-empty key and string target"
+            )
+            continue
+        if target not in all_members and target not in all_qualified:
+            problems.append(
+                f"sdk-surface.json overrides maps '{key}' to '{target}', which does not exist in extracted GDScript surface"
             )
 
     for namespace, members in surface.items():

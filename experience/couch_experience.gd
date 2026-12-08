@@ -50,6 +50,14 @@ func has_file(file_name: String) -> bool:
 	return file_name in list_files()
 
 
+## Synchronous URL (or local path on mock/editor runs) for a file on the
+## current experience, or "" if the SDK is not initialised or the file is absent.
+func get_file_url(file_name: String) -> String:
+	if not _backend:
+		return ""
+	return _backend.experience_get_file_url(file_name)
+
+
 ## Bytes for one file. Empty on failure, with the reason pushed as an error —
 ## an unknown name, a failed download, or an experience rotation mid-flight.
 func get_file(file_name: String) -> PackedByteArray:

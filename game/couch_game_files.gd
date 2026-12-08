@@ -142,6 +142,27 @@ func get_shared_file_url(relative_path: String) -> String:
 	return str(resolved.get("url", resolved.get("local_path", "")))
 
 
+## Resolves a logical shared filename to its public immutable metadata
+## Dictionary: `{success, error, url, sha256, size, local_path}`. On local/mock
+## runs `url` matches `local_path`; on failure `success` is false, `error`
+## explains why, `url`/`sha256`/`local_path` are empty, and `size` is -1.
+func get_shared_file_info(relative_path: String) -> Dictionary:
+	var resolved: Dictionary = await _resolve_shared_file(relative_path)
+	var success: bool = bool(resolved.get("success", false))
+	var local_path := str(resolved.get("local_path", "")) if success else ""
+	var url := str(resolved.get("url", "")) if success else ""
+	if success and url.is_empty():
+		url = local_path
+	return {
+		"success": success,
+		"error": "" if success else str(resolved.get("error", "Shared file unavailable")),
+		"url": url,
+		"sha256": str(resolved.get("sha256", "")) if success else "",
+		"size": int(resolved.get("size", -1)) if success else -1,
+		"local_path": local_path,
+	}
+
+
 ## Returns arbitrary shared bytes. A successful zero-byte object returns an
 ## empty PackedByteArray without reporting an error; callers that need a pack
 ## should use load_shared_pack(), which rejects empty/invalid packs explicitly.
