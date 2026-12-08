@@ -776,6 +776,7 @@ var text    := await CouchGames.experience.get_file_text("notes.txt")
 var config  := await CouchGames.experience.get_file_json("rules.json")
 var names   := CouchGames.experience.list_files()
 var has_it  := CouchGames.experience.has_file("rules.json")
+var url     := CouchGames.experience.get_file_url("sprite.png")
 ```
 
 An `await` resolves whether the download finished before or after you asked.
@@ -850,6 +851,7 @@ func _ready() -> void:
 
     # This is a manifest-resolved immutable URL, not root + filename.
     var url := await CouchGames.game.get_shared_file_url("audio/theme.ogg")
+    var info := await CouchGames.game.get_shared_file_info("audio/theme.ogg") # {"url", "sha256", "size"}
     var bytes := await CouchGames.game.get_shared_file("audio/theme.ogg")
 
     if await CouchGames.game.load_shared_pack("packs/common.pck"):

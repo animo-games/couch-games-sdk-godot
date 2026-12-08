@@ -142,6 +142,14 @@ func get_shared_file_url(relative_path: String) -> String:
 	return str(resolved.get("url", resolved.get("local_path", "")))
 
 
+## Resolves a logical shared filename to its full immutable metadata
+## Dictionary: `{success, error, url, sha256, size, local_path, root_identity,
+## file_identity, logical_path, resolved_root}` (fresh copy).
+func get_shared_file_info(relative_path: String) -> Dictionary:
+	var resolved: Dictionary = await _resolve_shared_file(relative_path)
+	return resolved.duplicate()
+
+
 ## Returns arbitrary shared bytes. A successful zero-byte object returns an
 ## empty PackedByteArray without reporting an error; callers that need a pack
 ## should use load_shared_pack(), which rejects empty/invalid packs explicitly.

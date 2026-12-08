@@ -115,6 +115,10 @@ func experience_get_file(_file_name: String) -> Dictionary:
 	return {"success": false, "error": "Experience files are not available here"}
 
 
+func experience_get_file_url(_file_name: String) -> String:
+	return ""
+
+
 # --- Build files ---
 #
 # Files that shipped inside the game's own build, addressed by their path

@@ -16,6 +16,7 @@ const MockBackend := preload("res://addons/couch-games-sdk/backends/mock_backend
 const Response := preload("res://addons/couch-games-sdk/core/response.gd")
 const Backend := preload("res://addons/couch-games-sdk/backends/backend.gd")
 const GameFiles := preload("res://addons/couch-games-sdk/game/couch_game_files.gd")
+const Experience := preload("res://addons/couch-games-sdk/experience/couch_experience.gd")
 
 var _failed := false
 
@@ -231,6 +232,51 @@ func _run() -> void:
 	_check(platform_flush.flushed == 2, "flushed arrives as an int")
 	var odd := Response.from_dict({"success": true, "alreadyCompleted": "yes", "flushed": "two"})
 	_check(not odd.already_completed and odd.flushed == 0, "unexpected types degrade instead of failing")
+
+	var exp_uninit: Node = Experience.new()
+	_check(exp_uninit.get_file_url("sprite.png") == "", "experience.get_file_url returns empty string before setup")
+	exp_uninit.free()
+
+	var test_exp_dir := "user://test_experience_files"
+	DirAccess.make_dir_recursive_absolute(test_exp_dir)
+	var exp_file_path := test_exp_dir.path_join("sprite.png")
+	var exp_fh := FileAccess.open(exp_file_path, FileAccess.WRITE)
+	exp_fh.store_string("png-bytes")
+	exp_fh.close()
+	var prev_exp_dir: Variant = ProjectSettings.get_setting("couch_games/mock/experience_files_dir", null)
+	ProjectSettings.set_setting("couch_games/mock/experience_files_dir", test_exp_dir)
+	var exp: Node = Experience.new()
+	exp.setup(mock)
+	_check(exp.get_file_url("sprite.png") == exp_file_path, "experience.get_file_url returns local path for an existing basename")
+	_check(exp.get_file_url("missing.png") == "", "experience.get_file_url returns empty string when file is absent")
+	_check(exp.get_file_url("../sprite.png") == "", "experience.get_file_url rejects non-basename paths")
+	_check(exp.get_file_url("") == "", "experience.get_file_url rejects empty file names")
+	exp.free()
+	ProjectSettings.set_setting("couch_games/mock/experience_files_dir", prev_exp_dir)
+	DirAccess.remove_absolute(exp_file_path)
+	DirAccess.remove_absolute(test_exp_dir)
+
+	var test_shared_dir := "user://test_shared_files"
+	DirAccess.make_dir_recursive_absolute(test_shared_dir)
+	var shared_file_path := test_shared_dir.path_join("pack.bin")
+	var shared_fh := FileAccess.open(shared_file_path, FileAccess.WRITE)
+	shared_fh.store_string("shared-bytes")
+	shared_fh.close()
+	var prev_shared_dir: Variant = ProjectSettings.get_setting("couch_games/mock/shared_files_dir", null)
+	ProjectSettings.set_setting("couch_games/mock/shared_files_dir", test_shared_dir)
+	var game_files: Node = GameFiles.new()
+	game_files.setup(mock)
+	var shared_info: Dictionary = await game_files.get_shared_file_info("pack.bin")
+	_check(shared_info.get("success", false) and shared_info.get("local_path", "") == shared_file_path and int(shared_info.get("size", -1)) == 12 and str(shared_info.get("sha256", "")).length() == 64, "game.get_shared_file_info returns resolved immutable metadata")
+	shared_info["logical_path"] = "mutated"
+	var shared_info_again: Dictionary = await game_files.get_shared_file_info("pack.bin")
+	_check(shared_info_again.get("logical_path", "") == "pack.bin", "game.get_shared_file_info returns a fresh copy")
+	var missing_shared: Dictionary = await game_files.get_shared_file_info("missing.bin")
+	_check(not missing_shared.get("success", false), "game.get_shared_file_info fails for absent files")
+	game_files.free()
+	ProjectSettings.set_setting("couch_games/mock/shared_files_dir", prev_shared_dir)
+	DirAccess.remove_absolute(shared_file_path)
+	DirAccess.remove_absolute(test_shared_dir)
 
 	mock.reset_persistence()
 	mock.queue_free()

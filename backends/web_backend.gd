@@ -156,6 +156,16 @@ func experience_list_files() -> PackedStringArray:
 	return out
 
 
+func experience_get_file_url(file_name: String) -> String:
+	var api := _get_experience_api()
+	if api == null or api.getFileURL == null:
+		return ""
+	var url = api.getFileURL(file_name)
+	if url == null:
+		return ""
+	return str(url)
+
+
 func experience_get_file(file_name: String) -> Dictionary:
 	var api := _get_experience_api()
 	if not api:
