@@ -288,6 +288,7 @@ func _bind(lobby: Object, picked_transport: Object, kind: String) -> void:
 	_connection = CouchConnection.new()
 	_connection.require_datagram = require_datagram   # warn if a star link lands on TCP
 	add_child(_connection)
+	_connection.poll(_clock())   # its clock reads now before the first roster lands
 	# bind() marks the session bound: the standard driver never warns.
 	_connection.bind(self, lobby)
 	_connection.state_changed.connect(func(_s, _r): _update_pause())
