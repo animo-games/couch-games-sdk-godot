@@ -286,6 +286,7 @@ func _bind(lobby: Object, picked_transport: Object, kind: String) -> void:
 		remove_child(_connection)
 		_connection.free()
 	_connection = CouchConnection.new()
+	_connection.require_datagram = require_datagram   # warn if a star link lands on TCP
 	add_child(_connection)
 	# bind() marks the session bound: the standard driver never warns.
 	_connection.bind(self, lobby)

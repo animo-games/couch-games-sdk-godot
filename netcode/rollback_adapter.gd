@@ -30,9 +30,11 @@
 ##                                               The raw reason is failure_reason.
 ## There is no snapshot to wait for, so a guest goes straight to live.
 ##
+## The connection runs with require_datagram on, so a link that lands on a TCP
+## relay is warned about once (CouchConnection.stream_path_detected).
+##
 ## Not covered yet: a player who reloads comes back to a session that has
-## already failed (the rejoin hook is a later step), and a link that lands on
-## a TCP relay is not reported.
+## already failed (the rejoin hook is a later step).
 class_name CouchRollbackAdapter
 extends Node
 
@@ -114,6 +116,7 @@ func bind(controller: Object, link: Object, lobby: Object) -> void:
 	_connection.hold_ms = hold_ms
 	_connection.overlay_enabled = overlay_enabled
 	_connection.log_enabled = log_enabled
+	_connection.require_datagram = true   # the rollback profile always needs UDP
 	add_child(_connection)
 	_connection.poll(_now_ms)
 	_connection.bind(self, lobby)

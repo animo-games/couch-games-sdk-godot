@@ -23,14 +23,26 @@
 ## (platform decision 0078), so the overlay draws nothing there. The states are
 ## reported everywhere.
 ##
+## A game that needs datagrams (require_datagram: every rollback game, and any
+## realtime game that opts in) is warned when a WebRTC link lands on TCP, once
+## per link path:
+## UDP blocked, so WebRTC fell back to a TURN relay over TCP or TLS. The link
+## works, but every lost packet stalls the ones behind it. The preflight probe
+## can't see this because it runs before any link exists, so the connection
+## reads the path probe every PATH_CHECK_MS once a session is up. Paths are
+## only observable in web exports.
+##
 ## Time is explicit, like CouchSession: poll(now_ms) drives the quiet stretch,
-## the overlay delay and the hold. In the tree, _process calls it every frame.
+## the overlay delay, the hold and the path check. In the tree, _process calls it every frame.
 ## Facts that arrive between polls are stamped with the last poll's time.
 class_name CouchConnection
 extends Node
 
 signal state_changed(state: String, reason: String)
 signal player_state_changed(user_id: String, state: String)
+## A link's selected path is not UDP while require_datagram is on. Once per path
+## (its ICE ufrag). `path` is a CouchWebRTC.get_connection_paths() entry.
+signal stream_path_detected(path: Dictionary)
 
 const STATE_CONNECTING := "connecting"
 const STATE_SYNCING := "syncing"
@@ -64,6 +76,9 @@ const RESYNC_STOPS := ["link-reset", "host-restarted", "steam-link-gap", "role-c
 ## Host session stops that leave a host's world running. "reroute" is the
 ## driver's stop before CouchRoutedTransport.apply_pending_reroutes().
 const HOST_STAYS_LIVE_STOPS := ["roster-too-small", "authorized-peer-left", "reroute"]
+## How often the path probe is read while require_datagram is on. Its cache is
+## about a second stale and each read is a JSON round-trip: diagnostics rate.
+const PATH_CHECK_MS := 2000
 
 ## The backend this runs on: "web", "steam", "local", "mock" or "". Read from
 ## the CouchGames autoload at bind() when empty. "web" means the platform draws
@@ -78,6 +93,17 @@ var hold_ms := 0
 var overlay_enabled := true
 ## One line per state change on the output.
 var log_enabled := true
+## The game can't live with a stream path (see the top of this file). The
+## drivers set it: CouchLobbySession from its own require_datagram, and
+## CouchRollbackAdapter always. Set before bind() when wiring by hand.
+var require_datagram := false
+## Where path entries come from: returns an Array shaped like
+## CouchWebRTC.get_connection_paths(). Empty: bind() uses the CouchGames
+## autoload's webrtc, when there is one.
+var path_source: Callable
+## A link was seen on a stream path this binding.
+var on_stream_path: bool:
+	get: return not _stream_paths.is_empty()
 
 var state: String:
 	get: return _state
@@ -106,6 +132,8 @@ var _host_name := ""
 var _players: Dictionary = {}      # user_id -> {state, name, quiet_since (-1 when present)}
 var _overlay: Node = null
 var _seeding := false
+var _stream_paths: Dictionary = {}  # ufrag -> true, each reported once
+var _next_path_check_ms := 0
 
 
 func _process(_delta: float) -> void:
@@ -133,6 +161,10 @@ func bind(session: Object, lobby: Object = null) -> void:
 		platform = _detect_platform()
 	if hold_ms <= 0:
 		hold_ms = {"web": 65_000, "steam": 120_000}.get(platform, 60_000)
+	if not path_source.is_valid():
+		path_source = _detect_path_source()
+	_stream_paths = {}
+	_next_path_check_ms = _now_ms
 	_session = session
 	_lobby = lobby
 	var inner: Variant = session.get("session") if session.get("session") != null else session
@@ -174,6 +206,9 @@ func poll(now_ms: int) -> void:
 		var p: Dictionary = _players[user_id]
 		if p["state"] == PLAYER_CONNECTED and p["quiet_since"] >= 0 and now_ms - int(p["quiet_since"]) >= AWAY_QUIET_MS:
 			_set_player(user_id, PLAYER_AWAY)
+	if require_datagram and _session_up and _state != STATE_ENDED and path_source.is_valid() and now_ms >= _next_path_check_ms:
+		_next_path_check_ms = now_ms + PATH_CHECK_MS
+		_check_paths()
 
 
 func get_player_state(user_id: String) -> String:
@@ -323,6 +358,36 @@ func _on_players(rows: Array) -> void:
 
 # --- state ---------------------------------------------------------------------
 
+func _check_paths() -> void:
+	var entries: Array = path_source.call()
+	for entry in entries:
+		if not entry is Dictionary:
+			continue
+		var path: Dictionary = entry
+		# No selected pair yet, or a pair whose candidate wasn't in the stats
+		# report (protocol ""): nothing known, so nothing to warn about.
+		if not bool(path.get("selected", false)) or str(path.get("protocol", "")).is_empty():
+			continue
+		if bool(path.get("is_datagram", false)):
+			continue
+		var ufrag := str(path.get("ufrag", ""))
+		if _stream_paths.has(ufrag):
+			continue
+		_stream_paths[ufrag] = true
+		var how := describe_path(path)
+		push_warning("CouchConnection: a WebRTC link runs over %s, not UDP. This game needs datagrams, so it will stall whenever a packet is lost. The player's network is most likely blocking UDP." % how)
+		stream_path_detected.emit(path.duplicate())
+
+
+## How a path entry travels, in words: "a TURN relay over TCP", "TCP", ...
+static func describe_path(path: Dictionary) -> String:
+	var relay := str(path.get("relay_protocol", ""))
+	if str(path.get("local_type", "")) == "relay" and not relay.is_empty():
+		return "a TURN relay over %s" % relay.to_upper()
+	var protocol := str(path.get("protocol", ""))
+	return protocol.to_upper() if not protocol.is_empty() else "an unknown path"
+
+
 ## The state the facts point to when nothing is wrong.
 func _settle() -> void:
 	if _state == STATE_ENDED or _own_link_down or not _session_up:
@@ -399,6 +464,15 @@ func _detect_platform() -> String:
 	if sdk == null:
 		return ""
 	return str(sdk.get("backend_name"))
+
+
+func _detect_path_source() -> Callable:
+	var tree := Engine.get_main_loop() as SceneTree
+	var sdk: Node = tree.root.get_node_or_null("CouchGames") if tree != null else null
+	var webrtc: Variant = sdk.get("webrtc") if sdk != null else null
+	if webrtc is Object and (webrtc as Object).has_method("get_connection_paths"):
+		return Callable(webrtc, "get_connection_paths")
+	return Callable()
 
 
 static func _field(row: Variant, key: String, alt: String) -> String:
