@@ -148,6 +148,7 @@ func _case_d1_default_routed() -> void:
 	_check(bool(_net(w, "host").session.get("_connection_bound")) and bool(_net(w, "ga").session.get("_connection_bound")), "D1 the sessions are marked bound (no hand-wired warning)")
 	_check(_net(w, "host").connection.get_parent() == _net(w, "host"), "D1 the connection is the driver's child")
 	_check(_net(w, "host").process_mode == Node.PROCESS_MODE_ALWAYS, "D1 the driver runs while the game is paused")
+	_check(not _net(w, "host").connection.require_datagram, "D1 require_datagram off: the connection doesn't watch for TCP paths")
 	_free(w)
 
 
@@ -228,6 +229,11 @@ func _case_d5_refusals() -> void:
 	_tick(w, 4)
 	_check(ga["refused"] == ["webrtc-blocked:test"], "D5 the host's refusal reaches the guest's transport_refused (got %s)" % [ga["refused"]])
 	_check(not ga["snapshots"].has(1), "D5 a refused guest gets no gameplay")
+	_free(w)
+	# The driver passes require_datagram on to its connection.
+	w = _world(["host"])
+	await _driver(w, "host", {"require_datagram": true}, {"probe_ok": true})
+	_check(_net(w, "host").connection != null and _net(w, "host").connection.require_datagram, "D5 require_datagram reaches the driver's connection")
 	_free(w)
 
 

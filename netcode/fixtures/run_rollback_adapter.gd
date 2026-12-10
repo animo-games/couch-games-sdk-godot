@@ -106,6 +106,7 @@ func _case_a1_first_segment_live() -> void:
 		var peer_name := "Gus" if me == "host" else "Hana"
 		_check(started == [[0, me == "host", 0 if me == "host" else 1, peer, peer_name]], "A1 %s: session_started names the role, slot and other player (got %s)" % [me, started])
 		_check(a.connection.is_host == (me == "host"), "A1 %s: the connection knows the role" % me)
+		_check(a.connection.require_datagram, "A1 %s: the rollback profile always requires datagrams, so a TCP relay is warned about" % me)
 		(u["c"] as _Controller).segment_started.emit(1, RefCounted.new())
 		_check(started.size() == 1 and u["states"] == [[CouchConnection.STATE_LIVE, ""]], "A1 %s: a level transition reports nothing (got %s)" % [me, u["states"]])
 		_free(u)

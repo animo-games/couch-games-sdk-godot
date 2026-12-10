@@ -14,6 +14,10 @@
 ##   T  player-facing text and the overlay's lines: nothing on the web, delays,
 ##      every end reason described.
 ##   W  the hand-wired warning: bind() marks a real CouchSession as bound.
+##   D  datagram paths: with require_datagram on, a selected path that isn't
+##      UDP is reported once per path, at PATH_CHECK_MS, only while a session
+##      is up; nothing when it's off, unknown, UDP, or the connection ended.
+##      bind() finds the source on the CouchGames autoload.
 ##   E  end to end: a guest whose real session resyncs after a restart goes
 ##      live -> reconnecting -> syncing -> live.
 ##
@@ -45,6 +49,10 @@ func _initialize() -> void:
 	_case_w1_bound()
 	_case_e1_real_session()
 	_case_w2_warns_once_in_a_game()
+	_case_d1_stream_path()
+	_case_d2_off_and_unknown()
+	_case_d3_describe()
+	_case_d4_autoload_source()
 	if _failures == 0:
 		print("COUCH_CONNECTION_OK: %d check(s)" % _checks)
 	else:
@@ -517,6 +525,151 @@ func _case_e1_real_session() -> void:
 		connection.poll(t)
 	_check(states == [CouchConnection.STATE_SYNCING, CouchConnection.STATE_LIVE, CouchConnection.STATE_RECONNECTING, CouchConnection.STATE_SYNCING, CouchConnection.STATE_LIVE], "E1 a resync after a reconnect goes reconnecting -> syncing -> live (got %s)" % [states])
 	connection.free()
+
+
+# --- D: datagram paths ----------------------------------------------------------
+
+const _UDP := {"ufrag": "u1", "selected": true, "protocol": "udp", "relay_protocol": "", "local_type": "srflx", "is_datagram": true}
+const _TCP_RELAY := {"ufrag": "t1", "selected": true, "protocol": "udp", "relay_protocol": "tcp", "local_type": "relay", "is_datagram": false}
+const _TLS_RELAY := {"ufrag": "t2", "selected": true, "protocol": "udp", "relay_protocol": "tls", "local_type": "relay", "is_datagram": false}
+
+
+## A scripted path probe: `paths` is what it returns, `reads` counts calls.
+func _probe(u: Dictionary, paths: Array) -> Dictionary:
+	var probe := {"paths": paths, "reads": 0}
+	var c: CouchConnection = u["c"]
+	c.path_source = func() -> Array:
+		probe["reads"] += 1
+		return probe["paths"]
+	var seen: Array = []
+	c.stream_path_detected.connect(func(path: Dictionary) -> void: seen.append(path))
+	probe["seen"] = seen
+	return probe
+
+
+func _case_d1_stream_path() -> void:
+	var u := _make("web", "host", _rows_host_guest())
+	var c: CouchConnection = u["c"]
+	c.require_datagram = true
+	var probe := _probe(u, [_UDP, _TCP_RELAY])
+	c.poll(100)
+	_check(probe["reads"] == 0, "D1 no path read before a session is up (got %d)" % probe["reads"])
+	(u["s"] as _Session).session_started.emit(1, true, 0, "g1", "Gus")
+	c.poll(200)
+	_check(probe["reads"] == 1, "D1 the first poll with a session up reads the paths (got %d)" % probe["reads"])
+	_check(probe["seen"].size() == 1 and probe["seen"][0].get("ufrag") == "t1", "D1 only the TCP relay path is reported, not the UDP one (got %s)" % [probe["seen"]])
+	_check(c.on_stream_path, "D1 on_stream_path is set")
+	c.poll(200 + CouchConnection.PATH_CHECK_MS - 1)
+	_check(probe["reads"] == 1, "D1 no read before PATH_CHECK_MS has passed (got %d)" % probe["reads"])
+	c.poll(200 + CouchConnection.PATH_CHECK_MS)
+	_check(probe["reads"] == 2, "D1 the next read comes PATH_CHECK_MS later (got %d)" % probe["reads"])
+	_check(probe["seen"].size() == 1, "D1 the same path is reported once (got %d)" % probe["seen"].size())
+	var tls := _TLS_RELAY.duplicate()
+	probe["paths"] = [_TCP_RELAY, tls]
+	c.poll(200 + 2 * CouchConnection.PATH_CHECK_MS)
+	_check(probe["seen"].size() == 2 and probe["seen"][1].get("ufrag") == "t2", "D1 a new stream path (a rebuilt link) is reported too (got %s)" % [probe["seen"]])
+	probe["seen"][1]["ufrag"] = "changed"
+	probe["paths"] = [tls]
+	c.poll(200 + 3 * CouchConnection.PATH_CHECK_MS)
+	_check(probe["seen"].size() == 2, "D1 the emitted path is a copy: changing it doesn't re-report (got %d)" % probe["seen"].size())
+	c.fail()   # ends while the session is still up
+	var reads: int = probe["reads"]
+	c.poll(200 + 10 * CouchConnection.PATH_CHECK_MS)
+	_check(c.state == CouchConnection.STATE_ENDED and probe["reads"] == reads, "D1 an ended connection stops reading paths (got %d, was %d)" % [probe["reads"], reads])
+	_free(u)
+
+	# A fresh bind starts over: the same path is reported again.
+	var v := _make("web", "host", _rows_host_guest())
+	var d: CouchConnection = v["c"]
+	d.require_datagram = true
+	var probe2 := _probe(v, [_TCP_RELAY])
+	(v["s"] as _Session).session_started.emit(1, true, 0, "g1", "Gus")
+	d.poll(50)
+	d.bind(v["s"], v["l"])
+	_check(not d.on_stream_path, "D1 bind() clears what an earlier binding saw")
+	(v["s"] as _Session).session_started.emit(2, true, 0, "g1", "Gus")
+	d.poll(60)
+	_check(probe2["seen"].size() == 2, "D1 after a rebind the same path is reported again, without waiting out the old timer (got %d)" % probe2["seen"].size())
+	_free(v)
+
+
+func _case_d2_off_and_unknown() -> void:
+	var u := _make("web", "g1", _rows_host_guest())
+	var c: CouchConnection = u["c"]
+	var probe := _probe(u, [_TCP_RELAY])
+	_start_guest(u)
+	c.poll(100)
+	_check(probe["reads"] == 0 and probe["seen"].is_empty(), "D2 require_datagram off: paths are never read (got %d reads)" % probe["reads"])
+	c.require_datagram = true
+	probe["paths"] = [
+		{"ufrag": "a", "selected": false, "protocol": "tcp", "is_datagram": false},
+		{"ufrag": "b", "selected": true, "protocol": "", "is_datagram": false},
+		"not a dictionary",
+	]
+	c.poll(200)
+	_check(probe["reads"] == 1 and probe["seen"].is_empty(), "D2 no selected pair, an unknown protocol, junk: nothing reported (got %s)" % [probe["seen"]])
+	probe["paths"] = [{"ufrag": "c", "selected": true, "protocol": "tcp", "relay_protocol": "", "local_type": "host", "is_datagram": false}]
+	c.poll(200 + CouchConnection.PATH_CHECK_MS)
+	_check(probe["seen"].size() == 1, "D2 a direct TCP path (no relay) is reported too (got %d)" % probe["seen"].size())
+	_free(u)
+
+	# Headless there is no CouchGames autoload: bind() leaves no source, and
+	# polling with require_datagram on is harmless.
+	var v := _make("mock", "host", _rows_host_guest())
+	var d: CouchConnection = v["c"]
+	_check(not d.path_source.is_valid(), "D2 no autoload: no path source")
+	d.require_datagram = true
+	(v["s"] as _Session).session_started.emit(1, true, 0, "g1", "Gus")
+	d.poll(100)
+	_check(not d.on_stream_path, "D2 no source: nothing reported")
+	_free(v)
+
+
+func _case_d3_describe() -> void:
+	_check(CouchConnection.describe_path(_TCP_RELAY) == "a TURN relay over TCP", "D3 a TCP relay (got %s)" % CouchConnection.describe_path(_TCP_RELAY))
+	_check(CouchConnection.describe_path(_TLS_RELAY) == "a TURN relay over TLS", "D3 a TLS relay (got %s)" % CouchConnection.describe_path(_TLS_RELAY))
+	var direct := {"protocol": "tcp", "relay_protocol": "", "local_type": "host"}
+	_check(CouchConnection.describe_path(direct) == "TCP", "D3 a direct TCP path (got %s)" % CouchConnection.describe_path(direct))
+	var odd := {"protocol": "tcp", "relay_protocol": "tcp", "local_type": "srflx"}
+	_check(CouchConnection.describe_path(odd) == "TCP", "D3 a relay protocol on a non-relay candidate is ignored (got %s)" % CouchConnection.describe_path(odd))
+	_check(CouchConnection.describe_path({}) == "an unknown path", "D3 an empty entry (got %s)" % CouchConnection.describe_path({}))
+	var bare_relay := {"protocol": "tcp", "relay_protocol": "", "local_type": "relay"}
+	_check(CouchConnection.describe_path(bare_relay) == "TCP", "D3 a relay that names no relay protocol falls back to the protocol (got %s)" % CouchConnection.describe_path(bare_relay))
+
+
+## bind() finds the path source on the CouchGames autoload's webrtc.
+func _case_d4_autoload_source() -> void:
+	var sdk := _FakeSdk.new()
+	sdk.name = "CouchGames"
+	root.add_child(sdk)
+	var u := _make("", "host", _rows_host_guest())
+	var c: CouchConnection = u["c"]
+	_check(c.path_source.is_valid() and c.path_source.get_object() == sdk.webrtc and c.path_source.get_method() == &"get_connection_paths", "D4 bind() reads paths from CouchGames.webrtc.get_connection_paths")
+	c.require_datagram = true
+	var seen: Array = []
+	c.stream_path_detected.connect(func(path: Dictionary) -> void: seen.append(path))
+	(u["s"] as _Session).session_started.emit(1, true, 0, "g1", "Gus")
+	c.poll(100)
+	_check(seen.size() == 1, "D4 and reports what it returns (got %d)" % seen.size())
+	_free(u)
+	var keep := func() -> Array: return []
+	var v := _make("", "host", _rows_host_guest())
+	(v["c"] as CouchConnection).path_source = keep
+	(v["c"] as CouchConnection).bind(v["s"], v["l"])
+	_check((v["c"] as CouchConnection).path_source == keep, "D4 a source the game set is kept")
+	_free(v)
+	root.remove_child(sdk)
+	sdk.free()
+
+
+class _FakeWebRTC extends RefCounted:
+	func get_connection_paths() -> Array:
+		return [{"ufrag": "x", "selected": true, "protocol": "tcp", "relay_protocol": "", "local_type": "host", "is_datagram": false}]
+
+
+class _FakeSdk extends Node:
+	var backend_name := "web"
+	var webrtc := _FakeWebRTC.new()
 
 
 func _check(ok: bool, label: String) -> void:

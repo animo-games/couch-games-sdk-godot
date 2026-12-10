@@ -132,7 +132,7 @@ Set these before `start()`:
 | Setting | Default | What it does |
 |---|---|---|
 | `prefer` | `PREFER_ROUTED` | The transport preference. Every player in a lobby must use the same one |
-| `require_datagram` | `false` | Never use the tunnel: a player who can't use WebRTC gets `transport_refused` instead. For fast action games |
+| `require_datagram` | `false` | Never use the tunnel: a player who can't use WebRTC gets `transport_refused` instead. Also warns when a WebRTC link lands on TCP (see [TCP paths](#tcp-paths)). For fast action games |
 | `drop_in` | `false` | A host whose last guest leaves keeps its session and world. See [Drop-in, drop-out](#drop-in-drop-out) |
 | `pause_on_drop` | `false` | Emit `pause_changed` while a needed player is missing. See below |
 | `policy` | defaults | A `CouchSessionPolicy`: `max_input_players`, `intent_hold_ms`, ... |
@@ -326,6 +326,32 @@ Every guest then resyncs once (`syncing`, then `live` in `CouchConnection`).
 Under `require_datagram` the guest is refused instead.
 `CouchLobbySession` uses the routed transport and does this for you.
 
+### TCP paths
+
+`require_datagram` keeps a player off the tunnel, but WebRTC itself doesn't
+promise UDP. When a network blocks UDP, WebRTC can still connect through a TURN
+relay over TCP or TLS. That link works, but it has the tunnel's problem: one
+lost packet holds up everything behind it. The preflight probe can't see this,
+because it runs before any link exists.
+
+So with `require_datagram` on, `CouchConnection` checks each link's path once a
+session is up (every 2 s, on web exports). For each link path that runs over
+TCP it prints one warning and emits `stream_path_detected(path)` once (a
+rebuilt link is a new path):
+
+```
+WARNING: CouchConnection: a WebRTC link runs over a TURN relay over TCP, not UDP. ...
+```
+
+The game keeps running; what to do is yours. A rollback game might raise its
+input delay, and any game can tell the player their network is blocking UDP.
+`on_stream_path` stays true for the rest of the binding, and
+`CouchConnection.describe_path(path)` puts a path in words. `CouchLobbySession`
+passes its `require_datagram` on, `CouchRollbackAdapter` always turns it on,
+and a hand-wired connection sets `connection.require_datagram = true` before
+`bind()`. In the editor and native builds there are no paths to read, so
+nothing is reported.
+
 ### What the tunnel costs
 
 Every frame to or from a tunnel guest goes through the platform's room, a
@@ -393,13 +419,13 @@ while the tree is paused.
 The connection only reports. Rollback itself still stalls, rebuilds the link
 (its own 15 s `recovery_timeout_sec`) and fails, exactly as before.
 
-Not covered yet:
+The adapter's connection always runs with `require_datagram`, so a link that
+lands on a TCP relay is reported, as in [TCP paths](#tcp-paths). Rollback keeps
+working there, with in-order stalls.
 
-- **A player who reloads mid-match** comes back to a session that has
-  already failed. Putting them back in the match is the rejoin hook, a later
-  step.
-- **A link that lands on a TCP relay** (UDP blocked, TURN over TCP) isn't
-  reported. Rollback works there, but with in-order stalls.
+Not covered yet: **a player who reloads mid-match** comes back to a session
+that has already failed. Putting them back in the match is the rejoin hook, a
+later step.
 
 To try it, run your game's two-instance setup and watch the output: each
 peer prints `CouchConnection: connecting -> live` at the first segment.
