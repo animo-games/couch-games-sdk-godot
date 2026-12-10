@@ -8,6 +8,11 @@ This guide grows as the standard connection work lands. Each section says what
 works today. "Coming" notes mark the parts the SDK will take over later, so you
 know which code of yours is temporary.
 
+For SDK maintainers: this behaviour is defined for every Couch SDK in the
+platform's SDK connection contract (`docs/sdk-connection-contract.md` in the
+private platform repo, decision 0095). This SDK is its reference: a change to
+the connection behaviour here changes the contract in the same step.
+
 ## What players see on Couch
 
 The platform owns the running game (platform decision 0078):
