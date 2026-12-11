@@ -332,7 +332,9 @@ decision 0096): one roster update drops the old host and names the new one,
 who takes input slot 0.
 
 The world was the old host's, and nothing carries it over, so the match is
-over for everyone still in the room. Every player's `CouchConnection`, the new
+over for everyone still in the room. Only the match ends: nobody leaves the
+room, which keeps its code and its players, and the new host can start a new
+match. Every player's `CouchConnection`, the new
 host's included, ends `host-left`, named for the old host ("Hana left the
 game"), as soon as its roster names another host. This is the same on the web
 and off it, wherever the roster shows the move (for Steam, see below). With
