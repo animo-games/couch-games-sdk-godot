@@ -12,6 +12,11 @@
 ##   P  player states: away only after the 10 s quiet stretch, back, gone,
 ##      newcomers, the local player never reported, the away host on the web,
 ##      and a player who left the game but stayed in the room (P4).
+##   H  the host role moves to another member while a session runs (contract
+##      rule 3.4c): every member ends host-left with the old host's name, the
+##      new host included, on the web and off it; the first roster, a host
+##      only away, and a role that never moves end nothing; rows with no
+##      `role` are read through get_host().
 ##   T  player-facing text and the overlay's lines: nothing on the web, delays,
 ##      every end reason described, player-left with the leaving player's name.
 ##   W  the hand-wired warning: bind() marks a real CouchSession as bound.
@@ -45,6 +50,11 @@ func _initialize() -> void:
 	_case_p2_gone_and_new()
 	_case_p3_host_away_on_web()
 	_case_p4_left_game()
+	_case_h1_guest_on_web()
+	_case_h2_new_host_on_web()
+	_case_h3_three_members_off_web()
+	_case_h4_no_move()
+	_case_h5_roleless_rows()
 	_case_t1_text()
 	_case_t2_overlay_lines()
 	_case_t3_overlay_node()
@@ -468,6 +478,192 @@ func _case_p4_left_game() -> void:
 	_free(z)
 
 
+# --- H: the host role moves (contract rule 3.4c) -------------------------------
+
+## Host Hana, guests Gus (g1) and Gia (g2).
+func _rows_three() -> Array:
+	return [
+		{"user_id": "host", "username": "Hana", "role": "host", "status": "playing"},
+		{"user_id": "g1", "username": "Gus", "role": "guest", "status": "playing"},
+		{"user_id": "g2", "username": "Gia", "role": "guest", "status": "playing"},
+	]
+
+
+## The roster after the role moved to Gus: the platform drops Hana and names
+## Gus host in the same update (platform decision 0096).
+func _rows_moved_to_g1() -> Array:
+	return [
+		{"user_id": "g1", "username": "Gus", "role": "host", "status": "playing"},
+		{"user_id": "g2", "username": "Gia", "role": "guest", "status": "playing"},
+	]
+
+
+func _ended_host_left(c: CouchConnection) -> bool:
+	return c.state == CouchConnection.STATE_ENDED and c.end_reason == CouchConnection.END_HOST_LEFT
+
+
+## The end as the player reads it. On the web the overlay draws nothing, so
+## this reads the name the connection keeps for it.
+func _end_text(c: CouchConnection) -> String:
+	return CouchConnection.describe_end(c.end_reason, c._host_name)
+
+
+func _ends(u: Dictionary) -> int:
+	return (u["states"] as Array).filter(func(s): return s[0] == CouchConnection.STATE_ENDED).size()
+
+
+func _case_h1_guest_on_web() -> void:
+	# Gia, a guest, sees the role move to Gus. Before rule 3.4c was built this
+	# read as the host away and ended reconnect-timed-out after the hold.
+	var u := _make("web", "g2", _rows_three())
+	var c: CouchConnection = u["c"]
+	_start_guest(u)
+	c.poll(1000)
+	var host_at_end: Array = []
+	c.state_changed.connect(func(state: String, _r: String) -> void:
+		if state == CouchConnection.STATE_ENDED:
+			host_at_end.append(c.get_player_state("host")))
+	(u["l"] as _Lobby).set_rows(_rows_moved_to_g1())
+	_check(_ended_host_left(c), "H1 on the web a guest who sees the host role move ends host-left (got %s %s)" % [c.state, c.end_reason])
+	_check(_end_text(c) == "Hana left the game", "H1 named for the old host (got %s)" % _end_text(c))
+	_check(_ends(u) == 1, "H1 it ends once (got %s)" % [u["states"]])
+	_check(u["players"].has(["host", CouchConnection.PLAYER_GONE]) and c.get_player_state("host") == CouchConnection.PLAYER_GONE, "H1 the old host is gone, not an away host (got %s)" % [u["players"]])
+	_check(host_at_end == [CouchConnection.PLAYER_GONE], "H1 the game hearing the end already finds the old host gone (got %s)" % [host_at_end])
+	# What CouchSession does next: stops host-left, then starts under Gus.
+	(u["s"] as _Session).session_stopped.emit("host-left")
+	(u["s"] as _Session).session_started.emit(2, false, 1, "g1", "Gus")
+	(u["s"] as _Session).snapshot_received.emit({"world": 2})
+	c.poll(1000 + c.hold_ms + 1)
+	_check(_ended_host_left(c) and _end_text(c) == "Hana left the game" and _ends(u) == 1, "H1 a session under the new host changes nothing, not even the name (got %s %s, %s)" % [c.state, c.end_reason, _end_text(c)])
+	# The other order: the session's stop reaches the connection first.
+	var v := _make("web", "g2", _rows_three())
+	var vc: CouchConnection = v["c"]
+	_start_guest(v)
+	(v["l"] as _Lobby).rows = _rows_moved_to_g1()
+	(v["s"] as _Session).session_stopped.emit("host-left")
+	_check(_last(v) == [CouchConnection.STATE_RECONNECTING, CouchConnection.REASON_HOST_AWAY], "H1 setup: the session's host-left alone is the host away on the web (got %s)" % [_last(v)])
+	(v["l"] as _Lobby).players_changed.emit(_rows_moved_to_g1())
+	_check(_ended_host_left(vc) and _end_text(vc) == "Hana left the game", "H1 session first, then the roster: still host-left with the old host's name (got %s %s)" % [vc.state, vc.end_reason])
+	_free(u)
+	_free(v)
+
+
+func _case_h2_new_host_on_web() -> void:
+	# Gus, a guest, becomes the host. Before rule 3.4c was built his connection
+	# was reconnecting (role-changed), then live as a host of a new session.
+	var rows := _rows_host_guest()
+	var moved := [{"user_id": "g1", "username": "Gus", "role": "host", "status": "playing"}]
+	var u := _make("web", "g1", rows)
+	var c: CouchConnection = u["c"]
+	_start_guest(u)
+	(u["l"] as _Lobby).am_host = true
+	(u["l"] as _Lobby).set_rows(moved)
+	_check(_ended_host_left(c), "H2 on the web the new host itself ends host-left (got %s %s)" % [c.state, c.end_reason])
+	_check(_end_text(c) == "Hana left the game", "H2 named for the old host, not the new one (got %s)" % _end_text(c))
+	(u["s"] as _Session).session_stopped.emit("role-changed")
+	(u["s"] as _Session).session_started.emit(2, true, 0, "", "")
+	_check(_ended_host_left(c) and not u["states"].has([CouchConnection.STATE_RECONNECTING, "role-changed"]) and _ends(u) == 1, "H2 the session's role-changed and its host start after it change nothing (got %s)" % [u["states"]])
+	# The other order, as a hand-wired game may connect it: the session sees
+	# the roster first, stops role-changed and starts as host.
+	var v := _make("web", "g1", rows)
+	var vc: CouchConnection = v["c"]
+	_start_guest(v)
+	(v["l"] as _Lobby).am_host = true
+	(v["l"] as _Lobby).rows = moved
+	(v["s"] as _Session).session_stopped.emit("role-changed")
+	(v["s"] as _Session).session_started.emit(2, true, 0, "", "")
+	(v["l"] as _Lobby).players_changed.emit(moved)
+	_check(_ended_host_left(vc) and _end_text(vc) == "Hana left the game", "H2 session first, then the roster: the new host still ends host-left (got %s %s)" % [vc.state, vc.end_reason])
+	_free(u)
+	_free(v)
+
+
+func _case_h3_three_members_off_web() -> void:
+	for platform in ["steam", "local", "mock"]:
+		var g1 := _make(platform, "g1", _rows_three())
+		var g2 := _make(platform, "g2", _rows_three())
+		for u in [g1, g2]:
+			_start_guest(u)
+		(g1["l"] as _Lobby).am_host = true
+		for u in [g1, g2]:
+			(u["l"] as _Lobby).set_rows(_rows_moved_to_g1())
+		var c1: CouchConnection = g1["c"]
+		var c2: CouchConnection = g2["c"]
+		_check(_ended_host_left(c1) and _ended_host_left(c2), "H3[%s] off the web the new host and the other guest both end host-left (got %s %s / %s %s)" % [platform, c1.state, c1.end_reason, c2.state, c2.end_reason])
+		_check(c1.overlay_lines() == ["Hana left the game"] and c2.overlay_lines() == ["Hana left the game"], "H3[%s] both overlays name the old host (got %s / %s)" % [platform, c1.overlay_lines(), c2.overlay_lines()])
+		(g2["s"] as _Session).session_stopped.emit("host-left")
+		(g2["s"] as _Session).session_started.emit(2, false, 1, "g1", "Gus")
+		(g1["s"] as _Session).session_stopped.emit("role-changed")
+		(g1["s"] as _Session).session_started.emit(2, true, 0, "g2", "Gia")
+		_check(c1.overlay_lines() == ["Hana left the game"] and c2.overlay_lines() == ["Hana left the game"] and _ends(g1) == 1 and _ends(g2) == 1, "H3[%s] the sessions under Gus that follow change nothing (got %s / %s)" % [platform, g1["states"], g2["states"]])
+		_free(g1)
+		_free(g2)
+
+
+func _case_h4_no_move() -> void:
+	# Rosters before any session: nothing is known yet, so nothing moved.
+	var u := _make("web", "g2", [])
+	(u["l"] as _Lobby).set_rows(_rows_moved_to_g1())
+	(u["l"] as _Lobby).set_rows(_rows_three())
+	_start_guest(u)
+	_check((u["c"] as CouchConnection).state == CouchConnection.STATE_LIVE, "H4 rosters naming other hosts before the session starts are no move (got %s)" % (u["c"] as CouchConnection).state)
+	(u["l"] as _Lobby).set_rows(_rows_three())
+	_check((u["c"] as CouchConnection).state == CouchConnection.STATE_LIVE, "H4 the same host again is no move (got %s)" % (u["c"] as CouchConnection).state)
+	# A host who is only away is left out of the roster: no row is host.
+	var v := _make("web", "g2", _rows_three())
+	var vc: CouchConnection = v["c"]
+	_start_guest(v)
+	vc.poll(1000)
+	var away := _rows_three().slice(1)
+	(v["l"] as _Lobby).set_rows(away)
+	(v["s"] as _Session).session_stopped.emit("host-left")
+	_check(_last(v) == [CouchConnection.STATE_RECONNECTING, CouchConnection.REASON_HOST_AWAY], "H4 a host only away is still the host away, not a move (got %s)" % [_last(v)])
+	(v["l"] as _Lobby).set_rows(_rows_three())
+	(v["s"] as _Session).session_started.emit(2, false, 1, "host", "Hana")
+	(v["s"] as _Session).snapshot_received.emit({})
+	_check(vc.state == CouchConnection.STATE_LIVE, "H4 and the same host back is live again (got %s)" % vc.state)
+	vc.poll(2000)
+	(v["l"] as _Lobby).set_rows(away)
+	(v["s"] as _Session).session_stopped.emit("host-left")
+	vc.poll(2000 + vc.hold_ms)
+	_check(vc.end_reason == CouchConnection.END_RECONNECT_TIMED_OUT, "H4 a host away past the hold with no move still ends reconnect-timed-out (got %s)" % vc.end_reason)
+	# The host's own connection: a guest leaving is not the host role moving.
+	var w := _make("web", "host", _rows_three())
+	var wc: CouchConnection = w["c"]
+	(w["l"] as _Lobby).am_host = true
+	(w["s"] as _Session).session_started.emit(1, true, 0, "g1", "Gus")
+	(w["l"] as _Lobby).set_rows(_rows_three().slice(0, 2))
+	_check(wc.state == CouchConnection.STATE_LIVE, "H4 the host stays live when a guest leaves (got %s)" % wc.state)
+	# A connection that never had a session: a move ends nothing.
+	var x := _make("web", "g2", _rows_three())
+	(x["l"] as _Lobby).set_rows(_rows_moved_to_g1())
+	_check((x["c"] as CouchConnection).state == CouchConnection.STATE_CONNECTING, "H4 a role move before any session ends nothing (got %s)" % (x["c"] as CouchConnection).state)
+	_free(u)
+	_free(v)
+	_free(w)
+	_free(x)
+
+
+func _case_h5_roleless_rows() -> void:
+	# The roster contract only promises get_host(): rows may carry no role
+	# (G13 Q6). The host is learned from get_host() at the start, and the move
+	# is read from it too.
+	var u := _make("web", "g2", [])
+	var c: CouchConnection = u["c"]
+	var roleless := _RolelessLobby.new("g2")
+	roleless.host_id = "host"
+	roleless.rows = _rows_three()
+	c.bind(u["s"], roleless)
+	(u["s"] as _Session).session_started.emit(1, false, 1, "", "")
+	(u["s"] as _Session).snapshot_received.emit({})
+	_check(not (roleless.get_players()[0] as Dictionary).has("role") and c.state == CouchConnection.STATE_LIVE, "H5 setup: rows with no role, the guest is live (got %s)" % c.state)
+	roleless.host_id = "g1"
+	roleless.set_rows(_rows_moved_to_g1())
+	_check(_ended_host_left(c), "H5 with no role on the rows, get_host() shows the move: host-left (got %s %s)" % [c.state, c.end_reason])
+	_check(_end_text(c) == "Hana left the game", "H5 named for the old host from its roster row (got %s)" % _end_text(c))
+	_free(u)
+
+
 # --- T: text -------------------------------------------------------------------
 
 func _case_t1_text() -> void:
@@ -834,3 +1030,31 @@ class _Lobby extends RefCounted:
 
 	func is_host() -> bool:
 		return am_host
+
+
+## A lobby whose rows carry no `role`: only get_host() says who hosts.
+class _RolelessLobby extends _Lobby:
+	var host_id := ""
+
+	func set_rows(value: Array) -> void:
+		rows = value
+		players_changed.emit(get_players())
+
+	func get_players() -> Array:
+		return rows.map(func(row): return _strip(row))
+
+	func get_host() -> Variant:
+		for row in rows:
+			if row is Dictionary and row.get("user_id") == host_id:
+				return _strip(row)
+		return null
+
+	func is_host() -> bool:
+		return host_id == me_id
+
+	static func _strip(row: Variant) -> Variant:
+		if not row is Dictionary:
+			return row
+		var out: Dictionary = (row as Dictionary).duplicate()
+		out.erase("role")
+		return out

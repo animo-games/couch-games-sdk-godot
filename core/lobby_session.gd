@@ -22,7 +22,10 @@
 ##     routed), or ready_timeout_ms, since a guest's hello retry recovers anyway;
 ##   - re-routing: when a WebRTC link dies for good (reroute_pending), the host
 ##     stops the session ("reroute"), moves the guest, and starts a new epoch;
-##   - a CouchConnection, bound and polled, as `connection`;
+##   - a CouchConnection, bound and polled, as `connection`. When it ends
+##     host-left (the host left, or the host role moved: contract rule 3.4c)
+##     the driver stops its session ("host-left") and transport, so no session
+##     runs under a new host;
 ##   - drop_in and pause_on_drop, below.
 ##
 ## Time: in the tree, _process calls poll(Time.get_ticks_msec()), also while
@@ -135,6 +138,7 @@ var _polled := false
 var _paused := false
 var _pause_reason := ""
 var _warned_no_provider := false
+var _host_left := false       # the connection ended host-left: shut down
 
 
 ## Begin driving a session over `lobby`, defaulting to the CouchGames autoload's
@@ -173,24 +177,36 @@ func start(lobby: Object = null, transport_override: Object = null) -> void:
 ## Ends the session and closes its transport. Safe to call repeatedly. The
 ## connection ends `left` and stays readable.
 func stop() -> void:
+	_shut_down("stopped")
+
+
+## stop(), with the reason the session's stop carries. "stopped" ends the
+## connection `left`; a connection already ended keeps its end.
+func _shut_down(reason: String) -> void:
 	_generation += 1
 	_starting = false
+	_host_left = false
 	if _session == null:
 		return
+	var session := _session
+	var transport := _transport
+	var connection := _connection
 	for sig in ["state_changed", "players_changed"]:
 		if _lobby.has_signal(sig) and _lobby.is_connected(sig, _reevaluate):
 			_lobby.disconnect(sig, _reevaluate)
-	_session.stop("stopped")
-	_transport.close()
+	# The driver is let go of before the game hears the stop, so a game that
+	# calls start() from its session_stopped handler gets a new match.
 	_session = null
 	_transport = null
 	_lobby = null
 	_waiting_ready = false
 	_reroute_pending = false
-	# The session's "stopped" has already ended the connection (and lifted any
-	# pause); close() lets go of the lobby.
-	if _connection != null:
-		_connection.close()
+	transport.close()
+	# close() ends a connection still running `left` (an already ended one
+	# keeps its end), lifts any pause and lets go of the lobby.
+	if connection != null:
+		connection.close()
+	session.stop(reason)
 
 
 ## True while a handshaken session is running for this peer.
@@ -243,6 +259,8 @@ func unconfirmed_state() -> Dictionary:
 func poll(now_ms: int) -> void:
 	_now_ms = now_ms
 	_polled = true
+	if _host_left:
+		_shut_down("host-left")
 	if _session == null:
 		return
 	_transport.poll(now_ms)
@@ -312,9 +330,6 @@ func _bind(lobby: Object, picked_transport: Object, kind: String) -> void:
 		_transport.reroute_pending.connect(func(_peer: String) -> void: _reroute_pending = true)
 	if _transport.has_signal("route_refused"):
 		_transport.route_refused.connect(func(reason: String) -> void: transport_refused.emit(reason))
-	for sig in ["state_changed", "players_changed"]:
-		if lobby.has_signal(sig):
-			lobby.connect(sig, _reevaluate)
 	if _connection != null:
 		remove_child(_connection)
 		_connection.free()
@@ -325,7 +340,14 @@ func _bind(lobby: Object, picked_transport: Object, kind: String) -> void:
 	# bind() marks the session bound: the standard driver never warns.
 	_connection.bind(self, lobby)
 	_connection.state_changed.connect(func(_s, _r): _update_pause())
+	_connection.state_changed.connect(_on_connection_state)
 	_connection.player_state_changed.connect(func(_u, _s): _update_pause())
+	# After the connection's bind: it reads each roster before the session is
+	# evaluated, so a host role that moved ends the connection host-left before
+	# the session could stop role-changed and start as the new host.
+	for sig in ["state_changed", "players_changed"]:
+		if lobby.has_signal(sig):
+			lobby.connect(sig, _reevaluate)
 	_waiting_ready = true
 	_ready_deadline_ms = _clock() + ready_timeout_ms
 	if _transport_ready():
@@ -346,8 +368,22 @@ func _apply_reroutes() -> void:
 
 
 func _reevaluate(_value: Variant = null) -> void:
+	if _host_left:
+		# The connection read this roster first and found the host gone or the
+		# host role moved: no session starts under a new host.
+		_shut_down("host-left")
+		return
 	if _session != null and not _waiting_ready:
 		_session.evaluate(_clock())
+
+
+## The match is over when the host left (contract rule 3.4c: also when the
+## host role moved to another member). The driver stops its session and
+## transport at the next roster or poll, never from inside the signal, so the
+## session never runs under a host whose world isn't the match.
+func _on_connection_state(state: String, _reason: String) -> void:
+	if state == CouchConnection.STATE_ENDED and _connection.end_reason == CouchConnection.END_HOST_LEFT and _session != null:
+		_host_left = true
 
 
 func _clock() -> int:

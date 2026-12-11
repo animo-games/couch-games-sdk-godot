@@ -40,6 +40,10 @@
 ##       leaves the game or the room, and nothing ends.
 ##   A15 bind() twice rebinds cleanly, also with a wait in progress: the
 ##       members, the leave settles and the wait start afresh.
+##   A16 the host role moves to the guest (contract rule 3.4c; the platform
+##       drops the old host and names the guest host in one roster): host-left
+##       with the old host's name at once, on the web too, ended once, and the
+##       stack failing after it changes nothing.
 ##
 ## Exit codes: 0 = every check passed, 1 = at least one failed.
 extends SceneTree
@@ -65,6 +69,7 @@ func _initialize() -> void:
 	_case_a13_reload_is_not_a_leave()
 	_case_a14_spectator_leaves()
 	_case_a15_rebind()
+	_case_a16_host_role_moves()
 	if _failures == 0:
 		print("COUCH_ROLLBACK_ADAPTER_OK: %d check(s)" % _checks)
 	else:
@@ -482,6 +487,21 @@ func _case_a15_rebind() -> void:
 	c3.segment_failed.emit("session_failed: peer lost: g2")
 	_check(a.connection.end_reason == CouchConnection.END_CONNECTION_LOST, "A15 an arriving row isn't settling a leave: the old binding's leave settles are gone (got %s / %s)" % [a.connection.state, a.connection.end_reason])
 	_free(u)
+
+
+func _case_a16_host_role_moves() -> void:
+	for platform in ["mock", "web"]:
+		var u := _make("g1", platform)
+		var a: CouchRollbackAdapter = u["a"]
+		_start(u)
+		(u["l"] as _Lobby).am_host = true
+		_at(u, 1000, [{"user_id": "g1", "username": "Gus", "role": "host", "status": "playing"}])
+		_check(_end(u) == CouchConnection.END_HOST_LEFT and CouchConnection.describe_end(_end(u), a.connection._host_name) == "Hana left the game", "A16[%s] the host role moved to the guest: host-left with the old host's name, at once (got %s / %s)" % [platform, _state(u), _end(u)])
+		(u["c"] as _Controller).segment_failed.emit("session_failed: peer lost: host")
+		_at(u, 70_000)
+		var ends: Array = (u["states"] as Array).filter(func(s): return s[0] == CouchConnection.STATE_ENDED)
+		_check(ends == [[CouchConnection.STATE_ENDED, CouchConnection.END_HOST_LEFT]], "A16[%s] ended once, and the stack failing after it changes nothing (got %s)" % [platform, u["states"]])
+		_free(u)
 
 
 func _check(ok: bool, label: String) -> void:

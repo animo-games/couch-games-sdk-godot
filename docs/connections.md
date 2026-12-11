@@ -188,6 +188,14 @@ For an error that starts with `webrtc-blocked:`,
 `left` and stays readable until the next `start()`. Leaving the tree calls
 `stop()` for you.
 
+When the connection ends `host-left` (the host left, or the host role moved to
+another player: see [The host role moves](#the-host-role-moves)), the driver
+stops by itself, at the next roster or frame: the session stops with
+`"host-left"` and the transport closes, so no session starts under the new
+host. The connection keeps its `host-left` end, readable until the next
+`start()`. Show the end, then go back to your menu or call `start()` for a new
+match. Other ends leave the driver running, as before.
+
 ### Pausing when a player drops
 
 By default the host keeps playing when a guest is away, the way the platform
@@ -274,6 +282,10 @@ standard driver.
 | `reconnecting` | The link or the session is being rebuilt. `reason` says why: a session stop reason (`link-reset`, `host-restarted`, `steam-link-gap`, `role-changed`), `host-away`, or `own-connection` |
 | `ended` | Over. `end_reason` is one of `host-left`, `connection-lost`, `reconnect-timed-out`, `left`, `player-left` |
 
+`host-left` ends every member's match when the host left, and also when the
+host role moved to another player, the new host included (see
+[The host role moves](#the-host-role-moves)).
+
 `player-left` only ends a rollback match (see
 [Rollback games](#rollback-games-couchrollbackadapter)): another member of the
 match left, so it can't go on. A host-authoritative game never ends this way,
@@ -300,12 +312,59 @@ a member who is `gone` ends the match with `player-left` (see
 ### The host away on the web
 
 While the host is away, the platform leaves it out of the roster, and a guest's
-session stops with `"host-left"`. On the web a host who really left ends the
-room, and the platform unloads your game, so a game still running was left by
-a host who is only away. `CouchConnection` reports that as `reconnecting` with
+session stops with `"host-left"`. On the web a host who really left is
+replaced in the same roster update (the next section), so a host who is only
+missing from the roster, with no one else named host, is away.
+`CouchConnection` reports that as `reconnecting` with
 reason `host-away`, and the host's player state as `away` after the quiet
 stretch. Keep the world. When the host is back, the session starts again:
 `syncing`, then `live`. Off the web, `"host-left"` ends with `host-left`.
+
+If the host stays away for the platform's 60 seconds, the platform passes the
+host role on (see the next section), and the match ends `host-left` then,
+not `reconnect-timed-out` after the hold.
+
+### The host role moves
+
+When the host leaves the room, or is away for 60 seconds, the platform passes
+the host role to the player who has been in the room longest (platform
+decision 0096): one roster update drops the old host and names the new one,
+who takes input slot 0.
+
+The world was the old host's, and nothing carries it over, so the match is
+over for everyone still in the room. Every player's `CouchConnection`, the new
+host's included, ends `host-left`, named for the old host ("Hana left the
+game"), as soon as its roster names another host. This is the same on the web
+and off it, wherever the roster shows the move (for Steam, see below). With
+`CouchLobbySession` the connection reads each roster before the session does,
+so the new host is never `reconnecting` (`role-changed`) for it.
+
+`CouchLobbySession` then stops its session and transport (see above), so the
+new host never starts a host session on a world that isn't the match. A game
+that drives `CouchSession` itself should do the same when its connection ends.
+If its session reads the roster before its connection does, the new host's
+connection goes `reconnecting` (`role-changed`), then `live` (its own host
+session starts at once), then ends `host-left` when the connection reads the
+same roster.
+
+The old host is no longer a member: under decision 0096 a member who is gone
+and comes back gets a new room, so "everyone" means the players still in the
+room. If the old host's own game is still running (a web host away for 60
+seconds whose game kept going), its connection doesn't read a move, because it
+knows no other host: today it goes `reconnecting` (`role-changed`) and ends
+`reconnect-timed-out` after the hold.
+
+The connection only reads a move once a guest's session has started and
+learned its host, so the first roster never counts, and a host who is only
+away (left out of the roster, no one named host) is still `host-away`. It
+reads the host with the lobby's `get_host()`, so rows without a `role` work
+too. Moving the world to the new host instead, from its latest snapshot, may
+come later as an opt-in for games that can rebuild from one.
+
+Steam moves lobby ownership when the owner leaves, but the SDK's Steam backend
+leaves a lobby whose original owner is gone before any roster names the new
+one, so there the match ends with the lobby: today the connection reads that
+as `left`, not `host-left`.
 
 ### The overlay
 
@@ -460,6 +519,7 @@ What players see, through `connection`:
 | The link drops and the addon rebuilds it (`peer_recovery_started`) | `reconnecting`, reason `link-rebuild`. The overlay shows "Reconnecting…" after a second |
 | The link is back (`peer_recovered`) | `live` |
 | A member of the match is `gone`: they left the room (for the host, only off the web: on the web a host out of the room is away), or they left the game and stayed in the room for 3 seconds | `ended`: `player-left`, or `host-left` when that member was the host. This happens at once, without waiting for the rollback stack to fail |
+| The host role moves to the other player (see [The host role moves](#the-host-role-moves)) | `ended`: `host-left`, at once, on the web too. The stack failing afterwards changes nothing |
 | The controller's `segment_failed`, or the link's `transport_failed` | `ended`: `host-left` if the other player was the host and has left the lobby. On the web, a host who left the lobby reads as away, as for every game. If a member's leave is still in its 3 second settle, the adapter waits for it: once the member is `gone`, the match ends `player-left` (or `host-left`); if their row reads `"playing"` or `"disconnected"` again first, it ends `connection-lost`. If they leave the room during the wait, it ends `player-left` at once, or for the host the rule above applies (`host-left`, or away on the web). Anything else, such as a reload or a drop, ends `connection-lost` |
 
 The members of the match are the other players in the lobby when the first
@@ -737,10 +797,10 @@ These tables are for games that read the session directly. With a
 
 | Session stop | CouchConnection |
 |---|---|
-| `link-reset`, `host-restarted`, `steam-link-gap`, `role-changed` (guest) | `reconnecting` with that reason |
+| `link-reset`, `host-restarted`, `steam-link-gap`, `role-changed` (guest) | `reconnecting` with that reason. When the roster shows the host role moved, the connection ends `host-left` instead, whichever it hears first |
 | `link-rebuild` (`CouchRollbackAdapter`, both peers) | `reconnecting` with that reason |
 | `player-left` (`CouchRollbackAdapter`, both peers) | `ended` (`host-left` when the member who left is the host, on the web too; otherwise `player-left`) |
-| `host-left` (guest) | Web: `reconnecting` (`host-away`). Elsewhere: `ended` (`host-left`) |
+| `host-left` (guest) | Web: `reconnecting` (`host-away`), unless the roster names a new host: then `ended` (`host-left`). Elsewhere: `ended` (`host-left`) |
 | `roster-too-small` (guest) | Web: `reconnecting`. Elsewhere: `ended` (`connection-lost`) |
 | `roster-too-small`, `authorized-peer-left`, `reroute` (host) | Stays `live` |
 | `stopped` (the driver's own stop) | `ended` (`left`) |
@@ -756,10 +816,10 @@ The lobby's own states (Steam) count too: `reconnecting` is `reconnecting`
 | `link-reset` | Guest only: the host asked for a resync after a reconnect or restart | Keep the world; a snapshot follows |
 | `host-restarted` | Guest only: the host came back with a new epoch | Keep the scene; the new session's snapshot replaces the world |
 | `steam-link-gap` | Guest only, Steam: the Steam link broke | As `link-reset` |
-| `host-left` | Guest: the host is no longer in the roster | On the web while still running, the host is away (see above); elsewhere, end the match |
+| `host-left` | Guest: the host is no longer in the roster, or another player is host now. Also `CouchLobbySession`'s own stop after its connection ended `host-left` | On the web while still running and no one else is host, the host is away (see above); otherwise end the match |
 | `authorized-peer-left` | Host, one input slot: the guest who held it left | A new session starts if another guest can take it |
 | `roster-too-small` | Fewer than two players are left | Drop-in: keep the world and wait; otherwise end the match |
-| `role-changed` | This client's host/guest role changed | Rebuild from the new session |
+| `role-changed` | This client's host/guest role changed | When this player became host because the host role moved, the match is over: its connection ends `host-left` (see [The host role moves](#the-host-role-moves)). Otherwise rebuild from the new session |
 | `lobby-unavailable` | The lobby went away | End the match |
 
 ### Held intents dropped (`held_intents_dropped(count, reason)`)

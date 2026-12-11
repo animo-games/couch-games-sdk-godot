@@ -1,5 +1,5 @@
 {
-  "contractVersion": 1,
+  "contractVersion": 2,
   "sdk": "couch-games-sdk-godot",
   "role": "reference",
   "gates": {
@@ -187,11 +187,18 @@
       "note": "The too-small roster ending connection-lost off the web is built but not gated yet."
     },
     "3.4c": {
-      "status": "partial",
+      "status": "built",
       "tests": [
-        "G23.A11"
+        "G20.H1",
+        "G20.H2",
+        "G20.H3",
+        "G20.H4",
+        "G20.H5",
+        "G22.D12",
+        "G23.A11",
+        "G23.A16"
       ],
-      "today": "Only the rollback case is built (the adapter ends host-left for a host who is gone). The host role moving isn't read: on the web the guest's session stops host-left, the connection reads it as host-away and ends reconnect-timed-out after the hold."
+      "note": "Read from rosters. On Steam the backend leaves a lobby whose original owner is gone before any roster names the new owner, so a Steam match ends with the lobby (left) rather than host-left."
     },
     "3.5": {
       "status": "partial",
