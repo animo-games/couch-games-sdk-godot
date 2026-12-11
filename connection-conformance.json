@@ -146,7 +146,9 @@
       "host-leftNoName": "The host",
       "connection-lost": "Lost the connection to the game",
       "reconnect-timed-out": "Couldn't reconnect in time",
-      "left": "You left the game"
+      "left": "You left the game",
+      "player-left": "%s left the game",
+      "player-leftNoName": "A player"
     }
   },
   "rules": {
@@ -185,9 +187,11 @@
       "note": "The too-small roster ending connection-lost off the web is built but not gated yet."
     },
     "3.4c": {
-      "status": "not-built",
-      "tests": [],
-      "today": "The host role moving isn't read: on the web the guest's session stops host-left, the connection reads it as host-away and ends reconnect-timed-out after the hold."
+      "status": "partial",
+      "tests": [
+        "G23.A11"
+      ],
+      "today": "Only the rollback case is built (the adapter ends host-left for a host who is gone). The host role moving isn't read: on the web the guest's session stops host-left, the connection reads it as host-away and ends reconnect-timed-out after the hold."
     },
     "3.5": {
       "status": "partial",
@@ -438,7 +442,8 @@
     "7.2": {
       "status": "built",
       "tests": [
-        "G23.A3"
+        "G23.A3",
+        "G23.A10"
       ]
     },
     "7.3": {
@@ -449,6 +454,32 @@
       "status": "built",
       "tests": [
         "G23.A9"
+      ]
+    },
+    "6.no-player-left": {
+      "status": "built",
+      "tests": [],
+      "note": "Not gated: only CouchRollbackAdapter ends player-left."
+    },
+    "7.gone": {
+      "status": "built",
+      "tests": [
+        "G23.A4",
+        "G23.A10",
+        "G23.A11"
+      ]
+    },
+    "7.wait": {
+      "status": "built",
+      "tests": [
+        "G23.A12",
+        "G23.A13"
+      ]
+    },
+    "7.5": {
+      "status": "built",
+      "tests": [
+        "G23.A14"
       ]
     }
   }
