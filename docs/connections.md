@@ -272,7 +272,12 @@ standard driver.
 | `syncing` | Guest: the session started and is waiting for the host's snapshot |
 | `live` | Playing. A host is live from its session start and stays live while guests come and go, because its world runs on |
 | `reconnecting` | The link or the session is being rebuilt. `reason` says why: a session stop reason (`link-reset`, `host-restarted`, `steam-link-gap`, `role-changed`), `host-away`, or `own-connection` |
-| `ended` | Over. `end_reason` is one of `host-left`, `connection-lost`, `reconnect-timed-out`, `left` |
+| `ended` | Over. `end_reason` is one of `host-left`, `connection-lost`, `reconnect-timed-out`, `left`, `player-left` |
+
+`player-left` only ends a rollback match (see
+[Rollback games](#rollback-games-couchrollbackadapter)): another member of the
+match left, so it can't go on. A host-authoritative game never ends this way,
+because a guest who leaves frees their input slot and the world runs on.
 
 `reconnecting` lasts at most `hold_ms`, then ends with `reconnect-timed-out`.
 The default follows the platform: 65 s on the web (the 60 s away limit, plus time
@@ -288,7 +293,9 @@ they left the game and stayed in the room (their row read `"playing"`, then
 `"lobby"` or `"browsing"` for 3 seconds, or up to 60 seconds right after coming
 back from a drop, since that's a reload); reading `"playing"` again makes them
 `connected`. The local player is never reported. Read them at any time
-with `get_player_state(user_id)` or `get_players_state()`.
+with `get_player_state(user_id)` or `get_players_state()`. In a rollback match,
+a member who is `gone` ends the match with `player-left` (see
+[Rollback games](#rollback-games-couchrollbackadapter)).
 
 ### The host away on the web
 
@@ -310,8 +317,9 @@ these notices itself.
 
 To draw your own, set `overlay_enabled = false` before adding the connection
 to the tree, and use the same pieces the built-in overlay uses:
-`overlay_lines()` (the lines to show now), `describe_end(reason, host_name)`
-and the two signals.
+`overlay_lines()` (the lines to show now), `describe_end(reason, name)` and
+the two signals. `name` is the player who left: the host for `host-left`, and
+the member who left for `player-left`.
 
 ### Logging
 
@@ -451,10 +459,19 @@ What players see, through `connection`:
 | A later segment (a level transition) | Nothing changes |
 | The link drops and the addon rebuilds it (`peer_recovery_started`) | `reconnecting`, reason `link-rebuild`. The overlay shows "Reconnecting…" after a second |
 | The link is back (`peer_recovered`) | `live` |
-| The controller's `segment_failed`, or the link's `transport_failed` | `ended`: `host-left` if the other player was the host and has left the lobby, otherwise `connection-lost`. On the web, a host who left reads as away, as for every game |
+| A member of the match is `gone`: they left the room (for the host, only off the web: on the web a host out of the room is away), or they left the game and stayed in the room for 3 seconds | `ended`: `player-left`, or `host-left` when that member was the host. This happens at once, without waiting for the rollback stack to fail |
+| The controller's `segment_failed`, or the link's `transport_failed` | `ended`: `host-left` if the other player was the host and has left the lobby. On the web, a host who left the lobby reads as away, as for every game. If a member's leave is still in its 3 second settle, the adapter waits for it: once the member is `gone`, the match ends `player-left` (or `host-left`); if their row reads `"playing"` or `"disconnected"` again first, it ends `connection-lost`. If they leave the room during the wait, it ends `player-left` at once, or for the host the rule above applies (`host-left`, or away on the web). Anything else, such as a reload or a drop, ends `connection-lost` |
+
+The members of the match are the other players in the lobby when the first
+segment starts. A player who joins the room later, such as a spectator, can
+leave without ending the match.
 
 `failure_reason` keeps the rollback stack's own words for the failure (for
-example `session_failed: peer lost: <id>`), for your logs. Player states
+example `session_failed: peer lost: <id>`), for your logs. When the adapter
+ended the match because a member was gone, it reads `player-gone: <id>`
+instead. `left_player_name` is the name of the member who left, for
+`CouchConnection.describe_end(end_reason, left_player_name)`, which reads
+"<name> left the game", or "A player left the game" without a name. Player states
 (`connected`, `away`, `gone`) come from the lobby as for any game. Set
 `platform`, `hold_ms`, `overlay_enabled` or `log_enabled` on the adapter
 before `bind()`; they're passed to its connection. Call `close()` when the
@@ -469,8 +486,9 @@ lands on a TCP relay is reported, as in [TCP paths](#tcp-paths). Rollback keeps
 working there, with in-order stalls.
 
 Not covered yet: **a player who reloads mid-match** comes back to a session
-that has already failed. Putting them back in the match is the rejoin hook, a
-later step.
+that has already failed. A reload is not a leave, so the match ends
+`connection-lost` when the rollback stack gives up. Putting them back in the
+match is the rejoin hook, a later step.
 
 To try it, run your game's two-instance setup and watch the output: each
 peer prints `CouchConnection: connecting -> live` at the first segment.
@@ -721,6 +739,7 @@ These tables are for games that read the session directly. With a
 |---|---|
 | `link-reset`, `host-restarted`, `steam-link-gap`, `role-changed` (guest) | `reconnecting` with that reason |
 | `link-rebuild` (`CouchRollbackAdapter`, both peers) | `reconnecting` with that reason |
+| `player-left` (`CouchRollbackAdapter`, both peers) | `ended` (`host-left` when the member who left is the host, on the web too; otherwise `player-left`) |
 | `host-left` (guest) | Web: `reconnecting` (`host-away`). Elsewhere: `ended` (`host-left`) |
 | `roster-too-small` (guest) | Web: `reconnecting`. Elsewhere: `ended` (`connection-lost`) |
 | `roster-too-small`, `authorized-peer-left`, `reroute` (host) | Stays `live` |
@@ -760,7 +779,7 @@ The lobby's own states (Steam) count too: `reconnecting` is `reconnecting`
 | `role-changed` | This player is the host now |
 | `slot-lost` | The guest came back without an input slot |
 | `host-changed` | The next session's host is a different player |
-| An end reason (`host-left`, `connection-lost`, `reconnect-timed-out`, `left`) | The `CouchConnection` ended |
+| An end reason (`host-left`, `connection-lost`, `reconnect-timed-out`, `left`, `player-left`) | The `CouchConnection` ended |
 
 ### Link gaps (`transport_gap(peer_id, reason)`)
 

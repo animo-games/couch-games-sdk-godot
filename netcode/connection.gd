@@ -14,7 +14,8 @@
 ##   live         playing. A host is live from its session start, and stays
 ##                live while guests come and go: its world runs on
 ##   reconnecting the link or the session is being rebuilt; `reason` says why
-##   ended        over; `end_reason` is one of END_REASONS
+##   ended        over; `end_reason` is one of END_REASONS. `player-left` is a
+##                rollback match's (CouchRollbackAdapter)
 ##
 ## Player state, for every other player: connected, away (only after
 ## AWAY_QUIET_MS without them, as the platform does), gone.
@@ -58,7 +59,11 @@ const END_HOST_LEFT := "host-left"
 const END_CONNECTION_LOST := "connection-lost"
 const END_RECONNECT_TIMED_OUT := "reconnect-timed-out"
 const END_LEFT := "left"
-const END_REASONS := [END_HOST_LEFT, END_CONNECTION_LOST, END_RECONNECT_TIMED_OUT, END_LEFT]
+## Another member of a rollback match left it, so the match can't go on
+## (CouchRollbackAdapter). Host-authoritative games never end this way: a guest
+## who leaves frees their input slot.
+const END_PLAYER_LEFT := "player-left"
+const END_REASONS := [END_HOST_LEFT, END_CONNECTION_LOST, END_RECONNECT_TIMED_OUT, END_LEFT, END_PLAYER_LEFT]
 
 ## Reconnecting reasons besides the session's own stop reasons.
 const REASON_HOST_AWAY := "host-away"
@@ -131,6 +136,7 @@ var _left_game := CouchLeftGame.new()
 var _rows: Array = []
 var _host_id := ""
 var _host_name := ""
+var _left_name := ""               # who left, for player-left
 var _players: Dictionary = {}      # user_id -> {state, name, quiet_since (-1 when present)}
 var _overlay: Node = null
 var _seeding := false
@@ -235,7 +241,7 @@ func overlay_lines() -> Array:
 	if platform_ui:
 		return []
 	if _state == STATE_ENDED:
-		return [describe_end(_end_reason, _host_name)]
+		return [describe_end(_end_reason, _left_name if _end_reason == END_PLAYER_LEFT else _host_name)]
 	var lines: Array = []
 	if _state == STATE_RECONNECTING and _now_ms - _since_ms >= OVERLAY_DELAY_MS:
 		lines.append("Reconnecting…")
@@ -246,12 +252,16 @@ func overlay_lines() -> Array:
 	return lines
 
 
-## Player-facing text for an end reason, in the platform's words. `host_name`
-## fills host-left; an unknown reason reads as connection-lost.
-static func describe_end(end: String, host_name: String = "") -> String:
+## Player-facing text for an end reason, in the platform's words. `name` is the
+## player who left: the host for host-left, the member who left for
+## player-left (CouchRollbackAdapter.left_player_name). An unknown reason reads
+## as connection-lost.
+static func describe_end(end: String, name: String = "") -> String:
 	match end:
 		END_HOST_LEFT:
-			return "%s left the game" % _name_or(host_name, "The host")
+			return "%s left the game" % _name_or(name, "The host")
+		END_PLAYER_LEFT:
+			return "%s left the game" % _name_or(name, "A player")
 		END_RECONNECT_TIMED_OUT:
 			return "Couldn't reconnect in time"
 		END_LEFT:
@@ -291,6 +301,16 @@ func _on_session_stopped(stop_reason: String) -> void:
 		return
 	if stop_reason in RESYNC_STOPS:
 		_enter(STATE_RECONNECTING, stop_reason)
+	elif stop_reason == END_PLAYER_LEFT:
+		# A rollback session (CouchRollbackAdapter) saw a member of the match
+		# gone. It names them; a gone host is host-left, on the web too, since
+		# gone is never away.
+		var who := _session_field("left_player_id")
+		if not _is_host and not who.is_empty() and who == _host_id:
+			_end(END_HOST_LEFT)
+		else:
+			_left_name = _session_field("left_player_name")
+			_end(END_PLAYER_LEFT)
 	elif stop_reason == "host-left" or (not _is_host and stop_reason == "roster-too-small"):
 		if platform_ui:
 			# On the web a host who left ends the room and unloads the game, so
@@ -473,6 +493,11 @@ func _host_from_roster() -> String:
 		if _field(row, "role", "role") == "host":
 			return _field(row, "user_id", "userId")
 	return ""
+
+
+func _session_field(key: String) -> String:
+	var value: Variant = _session.get(key) if _session != null else null
+	return "" if value == null else str(value)
 
 
 func _detect_platform() -> String:
