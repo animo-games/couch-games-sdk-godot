@@ -51,6 +51,13 @@ signal player_left(peer_id: String, slot: int)
 signal local_slot_changed(old_slot: int, new_slot: int)
 ## Guest: held intents that will never be sent (docs/connections.md).
 signal held_intents_dropped(count: int, reason: String)
+## State moves (docs/connections.md, "State moves"). Host: a guest's keyed
+## move. Guest: the host has it; it is being sent again after a new world;
+## unconfirmed moves that will never be sent.
+signal state_received(key: String, value: Variant, sender_id: String)
+signal state_confirmed(key: String)
+signal state_replayed(key: String, value: Variant)
+signal state_moves_dropped(count: int, reason: String)
 ## This player can't play on this transport: pick() refused it, or the host
 ## refused its route (require_datagram and no WebRTC here). For an error that
 ## starts with "webrtc-blocked:", CouchWebRTCProbe.describe(<the rest>) gives a
@@ -209,6 +216,28 @@ func send_input(body: Dictionary) -> bool:
 	return _session != null and _session.send_input(body)
 
 
+## Guest: set something with a key where the latest value wins. Kept until the
+## host confirms it, through drops of any length (CouchSession.send_state).
+func send_state(key: String, value: Variant) -> bool:
+	return _session != null and _session.send_state(key, value)
+
+
+## Guest: forget an unconfirmed state move (another member set that key).
+func cancel_state(key: String) -> bool:
+	return _session != null and _session.cancel_state(key)
+
+
+## Guest: forget every unconfirmed state move (the game reset the board).
+func cancel_all_state() -> void:
+	if _session != null:
+		_session.cancel_all_state()
+
+
+## Guest: a copy of the unconfirmed state moves, key -> value.
+func unconfirmed_state() -> Dictionary:
+	return {} if _session == null else _session.unconfirmed_state()
+
+
 ## Drives the transport, the held first evaluate, re-routes, the session and
 ## the connection, in that order.
 func poll(now_ms: int) -> void:
@@ -275,6 +304,10 @@ func _bind(lobby: Object, picked_transport: Object, kind: String) -> void:
 		_update_pause())
 	_session.local_slot_changed.connect(func(old_slot, new_slot): local_slot_changed.emit(old_slot, new_slot))
 	_session.held_intents_dropped.connect(func(count, reason): held_intents_dropped.emit(count, reason))
+	_session.state_received.connect(func(key, value, sender): state_received.emit(key, value, sender))
+	_session.state_confirmed.connect(func(key): state_confirmed.emit(key))
+	_session.state_replayed.connect(func(key, value): state_replayed.emit(key, value))
+	_session.state_moves_dropped.connect(func(count, reason): state_moves_dropped.emit(count, reason))
 	if _transport.has_signal("reroute_pending"):
 		_transport.reroute_pending.connect(func(_peer: String) -> void: _reroute_pending = true)
 	if _transport.has_signal("route_refused"):

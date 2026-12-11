@@ -143,8 +143,9 @@ What it does for you:
 - **Forwards the session's signals**: `session_started`, `session_stopped`,
   `snapshot_received`, `intent_received`, `input_received`, `hello_received`,
   `player_joined`, `player_left`, `local_slot_changed`,
-  `held_intents_dropped`, `rejected`, `transport_gap`. `session` is the
-  `CouchSession` underneath if you need more.
+  `held_intents_dropped`, `state_received`, `state_confirmed`,
+  `state_replayed`, `state_moves_dropped`, `rejected`, `transport_gap`.
+  `session` is the `CouchSession` underneath if you need more.
 
 Set these before `start()`:
 
@@ -154,7 +155,7 @@ Set these before `start()`:
 | `require_datagram` | `false` | Never use the tunnel: a player who can't use WebRTC gets `transport_refused` instead. Also warns when a WebRTC link lands on TCP (see [TCP paths](#tcp-paths)). For fast action games |
 | `drop_in` | `false` | A host whose last guest leaves keeps its session and world. See [Drop-in, drop-out](#drop-in-drop-out) |
 | `pause_on_drop` | `false` | Emit `pause_changed` while a needed player is missing. See below |
-| `policy` | defaults | A `CouchSessionPolicy`: `max_input_players`, `intent_hold_ms`, ... |
+| `policy` | defaults | A `CouchSessionPolicy`: `max_input_players`, `intent_hold_ms`, `state_hold_limit`, ... |
 | `ready_timeout_ms` | `5000` | How long the first `evaluate()` waits for routes |
 
 **`transport_refused(error)`** means this player can't play: `require_datagram`
@@ -485,7 +486,11 @@ Every case is played headless by `netcode/fixtures/run_rollback_adapter.gd`.
    Check it against the current world the way you check any intent ("is that
    tile still free?"), and drop it when it no longer makes sense.
 
-6. **Don't draw your own reconnecting or away notices on the web.** The built-in
+6. **Send keyed moves with `send_state`, not `send_intent`.** A tile, a cell
+   or a letter in a square is kept until the host confirms it, however long
+   the drop. See [State moves](#state-moves-kept-until-the-host-has-them).
+
+7. **Don't draw your own reconnecting or away notices on the web.** The built-in
    overlay already stands back there. If you draw your own, check
    `connection.platform_ui` and do the same.
 
@@ -544,6 +549,96 @@ lasts about one round trip. To see a dead WebRTC link,
 play a web export on the platform and cut the guest's network for a few
 seconds while it keeps sending. Every case is played headless by
 `netcode/fixtures/run_intent_hold.gd`.
+
+### State moves: kept until the host has them
+
+Many moves set something that has a key: a cell, a tile, a letter in a square.
+The latest value wins, so sending one twice is harmless. Send those with
+`send_state(key, value)` and the SDK keeps each one on the guest until the
+host confirms it. There is no time limit: a move survives a drop of any
+length, a host that restarts with a new epoch, and a host that is away.
+
+Use `send_intent` for something that happens once (fire, buy, use). Sending
+that twice is not harmless, which is why intents are only held for a blip.
+
+On the guest:
+
+```gdscript
+func _on_cell_painted(cell: int, colour: int) -> void:
+    _board.set_cell(cell, colour)                       # show it at once
+    _driver.send_state("cell:%d" % cell, colour)        # kept until confirmed
+
+func _ready() -> void:
+    # A new world from the host has just replaced your board. These moves of
+    # yours aren't confirmed yet, and the SDK is sending them again: put them
+    # back on the board.
+    _driver.state_replayed.connect(func(key: String, value: Variant) -> void:
+        _board.set_cell(int(key.trim_prefix("cell:")), value))
+    _driver.state_moves_dropped.connect(func(count: int, reason: String) -> void:
+        _hud.toast("%d move(s) didn't reach the host (%s)" % [count, reason]))
+```
+
+On the host:
+
+```gdscript
+_driver.state_received.connect(func(key: String, value: Variant, sender_id: String) -> void:
+    _board.set_cell(int(key.trim_prefix("cell:")), value)
+    _driver.send_snapshot(_board.to_dict()))            # or however you replicate
+```
+
+The host does nothing to confirm a move: the SDK confirms each state message
+to its sender once your `state_received` handlers have run.
+
+- **Who can send:** a guest with an input slot, once it has joined a session.
+  `send_state` returns `false` for the host (a host applies its own moves), a
+  spectator, a guest that hasn't joined yet, a full set, and a move larger
+  than 32 KiB.
+- **One entry per key.** A new value replaces the kept one and moves the key
+  to the end of the order. The value is copied when you send it.
+- **When it's sent:** at once while the session is live. Otherwise it waits
+  for the next world.
+- **After a resync, every unconfirmed move is sent again**, oldest first,
+  right after the world that follows a session start, a link reset, a host
+  restart or a host coming back. `state_replayed(key, value)` fires for each
+  one first. Up to 64 moves, or 64 KiB of them, travel in one message.
+- **The host must answer a hello with the world.** State moves wait for that
+  world after every (re)start, the first one included. `CouchLobbySession`
+  sends it for you from `snapshot_provider`. A hand-wired host must call
+  `broadcast_snapshot` when `hello_received` fires, even with nothing in it.
+  If the world after a session start never arrives (WebRTC sends snapshots
+  without retrying them), the moves go anyway after 2 seconds. After a link
+  reset the session sends nothing until a world arrives, and state moves wait
+  with it.
+- **Another player set the same key:** call `cancel_state(key)` when you apply
+  someone else's move to a key, so your older value isn't sent over theirs
+  after the next resync. Call `cancel_all_state()` when the board is reset or
+  replaced. Neither reports a drop.
+- **How many:** `CouchSessionPolicy.state_hold_limit`, 4096 unconfirmed keys by
+  default. A full set refuses a new key and still takes a new value for a key
+  it holds. `0` turns state moves off.
+- **When they're dropped:** `state_moves_dropped(count, reason)` fires and
+  those moves are never sent. See the [reference](#state-moves-dropped-state_moves_droppedcount-reason).
+- **Reading them:** `unconfirmed_state()` returns a copy, key to value, for a
+  game that redraws its own moves over every world it receives.
+  `session.unconfirmed_state_count` is the number.
+
+Not covered:
+
+- **A reload.** The kept moves live in the game's memory, so a guest whose
+  page reloads loses the ones the host hadn't confirmed.
+- **An older move landing on a newer one.** A move made just before a drop is
+  sent after the resync. If another player set the same key during the drop,
+  the returning player's older move lands on top of it.
+- **Order against intents.** State moves and intents travel separately, so
+  across a drop one can overtake the other.
+- **A move the host never confirms while the link stays up.** Nothing is sent
+  again on a timer. State moves travel on the reliable lane, so this takes a
+  host that refused the message; the move then waits for the next resync.
+
+To try it: as with held intents, there's little to see in the editor, because
+the tunnel there doesn't refuse sends. Play a web export on the platform, cut
+the guest's network, make some moves, and restore it. Every case is played
+headless by `netcode/fixtures/run_state_moves.gd`.
 
 ### Drop-in, drop-out
 
@@ -635,6 +730,16 @@ The lobby's own states (Steam) count too: `reconnecting` is `reconnecting`
 | A stop reason (`left`, `host-left`, `role-changed`, ...) | The guest's session stopped |
 | `host-restarted` | The host came back with a new epoch |
 | `slot-lost` | The guest came back without an input slot |
+
+### State moves dropped (`state_moves_dropped(count, reason)`)
+
+| Reason | Meaning |
+|---|---|
+| `left` or another stop reason | The guest's session stopped for good. `host-left`, `roster-too-small` and `lobby-unavailable` keep the moves: the host may only be away |
+| `role-changed` | This player is the host now |
+| `slot-lost` | The guest came back without an input slot |
+| `host-changed` | The next session's host is a different player |
+| An end reason (`host-left`, `connection-lost`, `reconnect-timed-out`, `left`) | The `CouchConnection` ended |
 
 ### Link gaps (`transport_gap(peer_id, reason)`)
 

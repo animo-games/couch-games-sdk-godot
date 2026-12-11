@@ -62,7 +62,7 @@ func _check(condition: bool, message: String) -> void:
 		printerr("  FAIL: " + message)
 
 
-# --- 1. Round trip, all six CouchEnvelope.KINDS -----------------------------
+# --- 1. Round trip, every CouchEnvelope.KINDS entry -----------------------------
 
 
 func _check_envelope_round_trip() -> void:
@@ -471,6 +471,8 @@ func _check_lane_table() -> void:
 		[CouchEnvelope.KIND_SNAPSHOT, MultiplayerPeer.TRANSFER_MODE_UNRELIABLE_ORDERED],
 		[CouchEnvelope.KIND_RESYNC_REQUEST, MultiplayerPeer.TRANSFER_MODE_RELIABLE],
 		[CouchEnvelope.KIND_RESYNC_RESPONSE, MultiplayerPeer.TRANSFER_MODE_RELIABLE],
+		[CouchEnvelope.KIND_STATE, MultiplayerPeer.TRANSFER_MODE_RELIABLE],
+		[CouchEnvelope.KIND_STATE_ACK, MultiplayerPeer.TRANSFER_MODE_RELIABLE],
 		["bogus-unrecognised-kind", MultiplayerPeer.TRANSFER_MODE_RELIABLE],
 	]
 	for entry in lane_cases:
