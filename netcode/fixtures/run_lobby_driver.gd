@@ -27,6 +27,12 @@
 ##   D11 the connection's clock reads the driver's time from bind: a guest
 ##       away at start, or leaving the game before the next poll, gets the
 ##       full quiet stretch or settle, not one measured from 0.
+##   D12 the host role moves to a guest (contract rule 3.4c): both guests'
+##       connections end host-left, the new host is never reconnecting
+##       role-changed, and each driver stops its session and transport, so no
+##       new host session starts and no world reaches the other guest.
+##       A host who leaves with no role move (off the web) ends host-left too,
+##       and the driver stops at its next poll.
 ##
 ## Exit codes: 0 = every check passed, 1 = at least one failed.
 extends SceneTree
@@ -52,6 +58,7 @@ func _run() -> void:
 	await _case_d9_stop()
 	await _case_d10_steam()
 	await _case_d11_clock_at_bind()
+	await _case_d12_host_role_moves()
 	if _failures == 0:
 		print("COUCH_LOBBY_DRIVER_OK: %d check(s)" % _checks)
 	else:
@@ -422,6 +429,82 @@ func _case_d11_clock_at_bind() -> void:
 	_free(w)
 
 
+# --- D12 ---------------------------------------------------------------------
+
+func _case_d12_host_role_moves() -> void:
+	var w := _world(["host", "ga", "gb"])
+	await _driver(w, "host", {"policy": _policy(2)})
+	var ga := await _driver(w, "ga", {"policy": _policy(2)})
+	var gb := await _driver(w, "gb", {"policy": _policy(2)})
+	_tick(w, 6)
+	_check(_net(w, "ga").connection.state == CouchConnection.STATE_LIVE and _net(w, "gb").connection.state == CouchConnection.STATE_LIVE, "D12 setup: both guests are live")
+	# The host leaves: its game stops, and the platform passes the role to ga.
+	var old_host := _net(w, "host")
+	old_host.stop()
+	old_host.free()
+	w["d"].erase("host")
+	var ga_starts: int = ga["started"].size()
+	var gb_snapshots: int = gb["snapshots"].size()
+	var ga_lobby: _HubLobby = w["lobby"]["ga"]
+	var ga_connection := _net(w, "ga").connection
+	(w["hub"] as _Hub).move_host("ga", ["ga", "gb"])
+	_tick(w, 4)
+	for id in ["ga", "gb"]:
+		var c := _net(w, id).connection
+		_check(c.state == CouchConnection.STATE_ENDED and c.end_reason == CouchConnection.END_HOST_LEFT and CouchConnection.describe_end(c.end_reason, c._host_name) == "host left the game", "D12 %s's connection ends host-left, named for the old host (got %s %s %s)" % [id, c.state, c.end_reason, c._host_name])
+	_check(not ga["states"].has([CouchConnection.STATE_RECONNECTING, "role-changed"]), "D12 the new host is never reconnecting role-changed (got %s)" % [ga["states"]])
+	_check(ga["started"].size() == ga_starts, "D12 the new host's driver starts no host session after the move (got %s)" % [ga["started"]])
+	_check(gb["snapshots"].size() == gb_snapshots, "D12 the other guest gets no world from the new host (got %s)" % [gb["snapshots"]])
+	for id in ["ga", "gb"]:
+		var net := _net(w, id)
+		_check(net.session == null and net.transport == null and not net.is_active(), "D12 %s's driver stops its session and transport on host-left" % id)
+		_check(w["d"][id]["stopped"].has("host-left") and not w["d"][id]["stopped"].has("stopped"), "D12 %s's game hears session_stopped(host-left) (got %s)" % [id, w["d"][id]["stopped"]])
+	_check(not ga_lobby.players_changed.is_connected(ga_connection._on_players) and _net(w, "ga").connection == ga_connection and ga_connection.end_reason == CouchConnection.END_HOST_LEFT, "D12 the ended connection lets go of the lobby and stays readable")
+	# A new match: both start again under ga, the host now.
+	await _net(w, "ga").start(ga_lobby)
+	await _net(w, "gb").start(w["lobby"]["gb"])
+	_tick(w, 6)
+	_check(_net(w, "ga").is_host() and _net(w, "gb").is_active() and _net(w, "gb").connection.state == CouchConnection.STATE_LIVE, "D12 a second start() after host-left runs a new match under the new host")
+	_free(w)
+	# No role move: the host's row just goes (off the web). The session stops
+	# host-left mid-evaluate; the driver stops at its next poll.
+	w = _world(["host", "ga"])
+	await _driver(w, "host")
+	var gc := await _driver(w, "ga")
+	_tick(w, 6)
+	old_host = _net(w, "host")
+	old_host.stop()
+	old_host.free()
+	w["d"].erase("host")
+	(w["hub"] as _Hub).set_roster(["ga"])
+	_check(_net(w, "ga").connection.end_reason == CouchConnection.END_HOST_LEFT and gc["stopped"] == ["host-left"], "D12 a host who left with no role move: host-left (got %s / %s)" % [_net(w, "ga").connection.end_reason, gc["stopped"]])
+	_tick(w, 1)
+	_check(_net(w, "ga").session == null and _net(w, "ga").transport == null, "D12 and the driver stops at its next poll")
+	_free(w)
+	# A game that starts a new match from its session_stopped handler.
+	w = _world(["host", "ga", "gb"])
+	await _driver(w, "host", {"policy": _policy(2)})
+	for id in ["ga", "gb"]:
+		await _driver(w, id, {"policy": _policy(2)})
+	_tick(w, 6)
+	var restarted: Array = []
+	for id in ["ga", "gb"]:
+		var net := _net(w, id)
+		var lobby: _HubLobby = w["lobby"][id]
+		net.session_stopped.connect(func(reason: String) -> void:
+			if reason == "host-left":
+				restarted.append(id)
+				net.start(lobby))
+	old_host = _net(w, "host")
+	old_host.stop()
+	old_host.free()
+	w["d"].erase("host")
+	(w["hub"] as _Hub).move_host("ga", ["ga", "gb"])
+	_tick(w, 8)
+	_check(restarted.size() == 2 and _net(w, "ga").is_host() and _net(w, "gb").is_active() and _net(w, "gb").connection.state == CouchConnection.STATE_LIVE, "D12 start() from the session_stopped(host-left) handler runs a new match under the new host (got %s, ga host %s, gb %s)" % [restarted, _net(w, "ga").is_host(), _net(w, "gb").connection.state])
+	_free(w)
+
+
 func _policy(slots: int) -> CouchSessionPolicy:
 	var p := CouchSessionPolicy.default_policy()
 	p.max_input_players = slots
@@ -445,6 +528,7 @@ class _Hub extends RefCounted:
 	var roster_ids: Array = []
 	var status: Dictionary = {}        # id -> "disconnected" while away
 	var log: Array = []
+	var host_id := "host"
 
 	func endpoint(id: String, is_host: bool) -> _HubLobby:
 		var e := _HubLobby.new(self, id, is_host)
@@ -454,6 +538,15 @@ class _Hub extends RefCounted:
 	func set_roster(ids: Array) -> void:
 		roster_ids = ids
 		_announce()
+
+	## The platform passes the host role on (decision 0096): one roster update
+	## drops the old host and names the new one. The old host's endpoint goes.
+	func move_host(new_host: String, ids: Array) -> void:
+		endpoints.erase(host_id)
+		host_id = new_host
+		for id in endpoints:
+			(endpoints[id] as _HubLobby).host_role = id == new_host
+		set_roster(ids)
 
 	func set_status(id: String, value: String) -> void:
 		status[id] = value
@@ -467,7 +560,7 @@ class _Hub extends RefCounted:
 	func rows() -> Array:
 		var out: Array = []
 		for id in roster_ids:
-			out.append({"user_id": id, "username": id, "role": "host" if id == "host" else "guest", "controller_slot": 0 if id == "host" else 1, "status": status.get(id, "playing")})
+			out.append({"user_id": id, "username": id, "role": "host" if id == host_id else "guest", "controller_slot": 0 if id == host_id else 1, "status": status.get(id, "playing")})
 		return out
 
 	func route(from: String, event: String, data: Variant, target: Dictionary) -> void:
@@ -476,7 +569,7 @@ class _Hub extends RefCounted:
 				continue
 			if target.has("user_id") and str(target["user_id"]) != id:
 				continue
-			if target.has("role") and str(target["role"]) != ("host" if id == "host" else "guest"):
+			if target.has("role") and str(target["role"]) != ("host" if id == host_id else "guest"):
 				continue
 			log.append({"event": event, "from": from, "to": id})
 			var wire: Variant = JSON.parse_string(JSON.stringify(data))

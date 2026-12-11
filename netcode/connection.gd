@@ -15,7 +15,9 @@
 ##                live while guests come and go: its world runs on
 ##   reconnecting the link or the session is being rebuilt; `reason` says why
 ##   ended        over; `end_reason` is one of END_REASONS. `player-left` is a
-##                rollback match's (CouchRollbackAdapter)
+##                rollback match's (CouchRollbackAdapter). `host-left` also
+##                when the host role moves to another member, for every
+##                member, the new host included (contract rule 3.4c)
 ##
 ## Player state, for every other player: connected, away (only after
 ## AWAY_QUIET_MS without them, as the platform does), gone.
@@ -273,6 +275,10 @@ static func describe_end(end: String, name: String = "") -> String:
 # --- facts ---------------------------------------------------------------------
 
 func _on_session_started(_epoch: int, is_host_role: bool, _slot: int, peer_id: String, peer_name: String) -> void:
+	if _state == STATE_ENDED:
+		# Over. A session that starts after it (under a new host, after the
+		# host role moved) must not rename the host the end names.
+		return
 	_is_host = is_host_role
 	_session_up = true
 	if not is_host_role:
@@ -347,6 +353,10 @@ func _on_lobby_state(lobby_state: String) -> void:
 func _on_players(rows: Array) -> void:
 	var my_id := _local_id()
 	_rows = rows
+	var moved := _host_moved()
+	if moved and _host_name.is_empty() and _players.has(_host_id):
+		# Read before the rows below drop the old host's entry.
+		_host_name = str(_players[_host_id]["name"])
 	var statuses := {}
 	for row in rows:
 		var user_id := _field(row, "user_id", "userId")
@@ -377,7 +387,7 @@ func _on_players(rows: Array) -> void:
 		if present.has(user_id):
 			continue
 		var p: Dictionary = _players[user_id]
-		if platform_ui and not _is_host and user_id == _host_id and _state != STATE_ENDED and not _left_game.has_left(user_id):
+		if platform_ui and not _is_host and user_id == _host_id and _state != STATE_ENDED and not moved and not _left_game.has_left(user_id):
 			# 0078: an away host is left out of the roster, not marked.
 			if p["quiet_since"] < 0:
 				p["quiet_since"] = _now_ms
@@ -385,6 +395,13 @@ func _on_players(rows: Array) -> void:
 		_players.erase(user_id)
 		player_state_changed.emit(user_id, PLAYER_GONE)
 		_log("%s is %s" % [user_id, PLAYER_GONE])
+	if moved:
+		# Contract rule 3.4c: the match was the old host's world, and nothing
+		# carries it to the new host, so it is over for every member, the new
+		# host included, named for the old host. Last, so a game reading player
+		# states when it hears the end already finds the old host gone.
+		_log("the host role moved from %s" % _host_id)
+		_end(END_HOST_LEFT)
 
 
 # --- state ---------------------------------------------------------------------
@@ -486,13 +503,33 @@ func _local_id() -> String:
 	return _field(_lobby.get_me(), "user_id", "userId")
 
 
+## Who the roster names host now, "" for no one (an away host is left out of
+## the roster on the web). get_host() when the lobby has it, since the roster
+## contract promises only that (rows may carry no `role`, G13 Q6), else the
+## row whose role is host.
 func _host_from_roster() -> String:
-	if _lobby == null or not _lobby.has_method("get_players"):
+	if _lobby == null:
+		return ""
+	if _lobby.has_method("get_host"):
+		return _field(_lobby.get_host(), "user_id", "userId")
+	if not _lobby.has_method("get_players"):
 		return ""
 	for row in _lobby.get_players():
 		if _field(row, "role", "role") == "host":
 			return _field(row, "user_id", "userId")
 	return ""
+
+
+## The host role is on another member's row while a session runs or is being
+## rebuilt (contract rule 3.4c): the platform passed it on when the host left
+## or was away too long (platform decision 0096). Only once a guest's session
+## has started and learned its host, so the first roster is never a move, and
+## a host's own connection, which knows no other host, never reads one.
+func _host_moved() -> bool:
+	if _host_id.is_empty() or _state == STATE_ENDED:
+		return false
+	var now_host := _host_from_roster()
+	return not now_host.is_empty() and now_host != _host_id
 
 
 func _session_field(key: String) -> String:
