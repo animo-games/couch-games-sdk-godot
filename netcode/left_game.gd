@@ -32,6 +32,7 @@ var _played := {}      # user_id -> true once its row read "playing"
 var _away := {}        # user_id -> true while its row reads "disconnected"
 var _back_at := {}     # user_id -> ms its row last came back from "disconnected"
 var _left_at := {}     # user_id -> ms it counts as left, while settling
+var _reloading := {}   # user_id -> whether its latest settle is a reload's
 var _left := {}        # user_id -> true once it counts as left
 
 
@@ -64,6 +65,7 @@ func observe(statuses: Dictionary, now_ms: int) -> bool:
 		elif _played.has(user_id) and not _left.has(user_id) and not _left_at.has(user_id):
 			var reloading := _back_at.has(user_id) and now_ms - int(_back_at[user_id]) <= RELOAD_WINDOW_MS
 			_left_at[user_id] = now_ms + (RELOAD_SETTLE_MS if reloading else SETTLE_MS)
+			_reloading[user_id] = reloading
 	return tick(now_ms) or changed
 
 
@@ -83,8 +85,17 @@ func has_left(user_id: String) -> bool:
 	return _left.has(user_id)
 
 
+## The row is settling a deliberate leave: it went off the game, not in the
+## reload window, and counts as left once SETTLE_MS has run. False for a
+## reload's longer settle. CouchRollbackAdapter reads this when the rollback
+## stack fails mid-settle.
+func is_settling(user_id: String) -> bool:
+	return _left_at.has(user_id) and not bool(_reloading.get(user_id, false))
+
+
 func _forget(user_id: String) -> void:
 	_played.erase(user_id)
 	_away.erase(user_id)
 	_back_at.erase(user_id)
 	_left_at.erase(user_id)
+	_reloading.erase(user_id)

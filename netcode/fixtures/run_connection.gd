@@ -13,7 +13,7 @@
 ##      newcomers, the local player never reported, the away host on the web,
 ##      and a player who left the game but stayed in the room (P4).
 ##   T  player-facing text and the overlay's lines: nothing on the web, delays,
-##      every end reason described.
+##      every end reason described, player-left with the leaving player's name.
 ##   W  the hand-wired warning: bind() marks a real CouchSession as bound.
 ##   D  datagram paths: with require_datagram on, a selected path that isn't
 ##      UDP is reported once per path, at PATH_CHECK_MS, only while a session
@@ -472,12 +472,14 @@ func _case_p4_left_game() -> void:
 
 func _case_t1_text() -> void:
 	var seen: Dictionary = {}
+	# No name, so host-left and player-left (both "<name> left the game") differ.
 	for reason in CouchConnection.END_REASONS:
-		var text := CouchConnection.describe_end(reason, "Hana")
+		var text := CouchConnection.describe_end(reason, "")
 		_check(not text.is_empty() and not seen.has(text), "T1 %s has its own text (got %s)" % [reason, text])
 		seen[text] = true
 	_check(CouchConnection.describe_end(CouchConnection.END_HOST_LEFT, "Hana") == "Hana left the game", "T1 host-left uses the platform's words (got %s)" % CouchConnection.describe_end(CouchConnection.END_HOST_LEFT, "Hana"))
 	_check(CouchConnection.describe_end(CouchConnection.END_HOST_LEFT, "") == "The host left the game", "T1 host-left without a name (got %s)" % CouchConnection.describe_end(CouchConnection.END_HOST_LEFT, ""))
+	_check("player-left" in CouchConnection.END_REASONS and CouchConnection.describe_end("player-left", "Gus") == "Gus left the game" and CouchConnection.describe_end("player-left", "") == "A player left the game", "T1 player-left is an end reason, and names the player who left or reads A player (got %s / %s)" % [CouchConnection.describe_end("player-left", "Gus"), CouchConnection.describe_end("player-left", "")])
 	_check(CouchConnection.describe_end("nonsense", "") == CouchConnection.describe_end(CouchConnection.END_CONNECTION_LOST, ""), "T1 an unknown reason reads as connection-lost")
 
 
