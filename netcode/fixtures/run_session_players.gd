@@ -37,6 +37,18 @@
 ## baseline from that guest, on every backend rather than only Steam; a
 ## diagnostic gap, and any gap seen only by a guest, changes nothing.
 ##
+## Cases Q1-Q4 are a guest who left the game but stayed in the room (platform
+## decision 0078; SDK connection contract, section 4 rule 3): its row read
+## "playing" and then reads "lobby" for CouchLeftGame.SETTLE_MS. To the session
+## it has left, exactly as if its row had gone: Q1 multi mode frees its slot to
+## a waiting spectator; Q2 legacy stops "authorized-peer-left" and pins the
+## next guest; Q3 a reload's moment of "lobby", away ("disconnected") and a row
+## that never read "playing" change nothing; Q4 reading "playing" again is an
+## arrival, and a host whose row reads off the game is left to the platform.
+## Q5 the two-member room: legacy stops "authorized-peer-left", multi stops
+## "roster-too-small", drop-in keeps the host's session; a leaver still in the
+## room gets no more reconnect hellos.
+##
 ## HARNESS. Entirely synchronous: no WebRTC, no await, no real clock. Each
 ## participant (`_Side`) is a CouchScriptedRoster + CouchScriptedTransport + a
 ## real CouchSession, with every signal recorded in order. `_Net` wires them
@@ -109,7 +121,7 @@ class _Side extends RefCounted:
 	var rejects: Array = []       # {reason, sender}
 	var hellos: Array = []        # sender ids (host hello_received)
 
-	func _init(p_id: String, players: Array, policy_n: int) -> void:
+	func _init(p_id: String, players: Array, policy_n: int, drop_in: bool = false) -> void:
 		id = p_id
 		roster = CouchScriptedRoster.new(p_id, players)
 		transport = CouchScriptedTransport.new()
@@ -118,6 +130,7 @@ class _Side extends RefCounted:
 		else:
 			var policy := CouchSessionPolicy.new()
 			policy.max_input_players = policy_n
+			policy.drop_in = drop_in
 			session = CouchSession.new(roster, transport, policy)
 		session.session_started.connect(func(epoch: int, is_host: bool, slot: int, peer: String, _name: String):
 			events.append("started")
@@ -172,6 +185,7 @@ class _Net extends RefCounted:
 	var sides: Dictionary = {}
 	var host_id: String = ""
 	var policy_n: int
+	var drop_in: bool = false     # CouchSessionPolicy.drop_in for every side built after it is set
 	var now: int = 1000
 	var wire: Array = []          # {from, to, env}
 	var players: Array = []       # the roster every side currently sees
@@ -195,10 +209,10 @@ class _Net extends RefCounted:
 		for player in players:
 			if player["role"] == "host":
 				host_id = player["userId"]
-				sides[host_id] = _Side.new(host_id, players, policy_n)
+				sides[host_id] = _Side.new(host_id, players, policy_n, drop_in)
 		for player in players:
 			if player["role"] != "host":
-				sides[player["userId"]] = _Side.new(player["userId"], players, policy_n)
+				sides[player["userId"]] = _Side.new(player["userId"], players, policy_n, drop_in)
 		_evaluate_all()
 		pump("boot")
 
@@ -210,10 +224,10 @@ class _Net extends RefCounted:
 		for player in players:
 			if player["role"] == "host":
 				host_id = player["userId"]
-				sides[host_id] = _Side.new(host_id, players, policy_n)
+				sides[host_id] = _Side.new(host_id, players, policy_n, drop_in)
 		for player in players:
 			if player["role"] != "host":
-				sides[player["userId"]] = _Side.new(player["userId"], players, policy_n)
+				sides[player["userId"]] = _Side.new(player["userId"], players, policy_n, drop_in)
 		for id in sides.keys():
 			if id != host_id:
 				(sides[id] as _Side).session.evaluate(now)
@@ -231,7 +245,7 @@ class _Net extends RefCounted:
 
 	## A newcomer is a fresh side (fresh session, seqs from 1).
 	func join(id: String, p_players: Array) -> void:
-		sides[id] = _Side.new(id, p_players, policy_n)
+		sides[id] = _Side.new(id, p_players, policy_n, drop_in)
 		set_roster(p_players)
 
 	## A leaver is dropped from routing; its session is just discarded.
@@ -243,7 +257,7 @@ class _Net extends RefCounted:
 	## inside the hold window): a fresh side replaces the old one, its counters
 	## restart at 1, and nobody else sees a roster change.
 	func restart(id: String) -> void:
-		sides[id] = _Side.new(id, players, policy_n)
+		sides[id] = _Side.new(id, players, policy_n, drop_in)
 		(sides[id] as _Side).session.evaluate(now)
 		pump("restart")
 
@@ -333,6 +347,11 @@ func _run() -> void:
 	_case_r1()
 	_case_r2()
 	_case_r3()
+	_case_q1()
+	_case_q2()
+	_case_q3()
+	_case_q4()
+	_case_q5()
 
 	print("")
 	if failures > 0:
@@ -911,3 +930,138 @@ func _case_r3() -> void:
 		var before := host.inputs_from("g1")
 		net.guest_input("g1", "x")
 		_check(host.inputs_from("g1") == before + 1 and host.rejects_of("g1") == 0, "R3 %s: g1's input still arrives" % label)
+
+
+# --- Q: a guest who left the game but stayed in the room ---------------------------
+
+
+static func _ps(id: String, role: String, controller_slot: int, status: String) -> Dictionary:
+	var player := _p(id, role, controller_slot)
+	player["status"] = status
+	return player
+
+
+func _case_q1() -> void:
+	print("Q1: multi N=2, a slot holder leaves the game; its slot goes to the spectator")
+	var h := _ps("h", "host", 0, "playing")
+	var net := _net(2)
+	net.boot([h, _ps("g1", "guest", 1, "playing"), _ps("g2", "guest", 2, "playing"), _ps("g3", "guest", 3, "playing")])
+	net.advance(1000)
+	var host := net.host()
+	_check(host.session.slots == {"h": 0, "g1": 1, "g2": 2, "g3": -1}, "Q1: g3 waits as a spectator")
+	var epoch := host.session.epoch
+	var mark := host.events.size()
+	net.set_roster([h, _ps("g1", "guest", 1, "lobby"), _ps("g2", "guest", 2, "playing"), _ps("g3", "guest", 3, "playing")])
+	net.advance(CouchLeftGame.SETTLE_MS - 1)
+	_check(_slice(host.events, mark).is_empty(), "Q1: nothing inside the settle")
+	net.advance(1)
+	_check(_slice(host.events, mark) == ["left:g1:1", "joined:g3:1"], "Q1: after the settle, player_left(g1,1) then player_joined(g3,1)")
+	_check(host.stopped.is_empty() and host.session.epoch == epoch, "Q1: no stop, same epoch")
+	_check(host.session.slots == {"h": 0, "g2": 2, "g3": 1}, "Q1: slots no longer hold g1")
+	_check(net.side("g1").session.local_slot == -1, "Q1: g1's own session learns it holds no slot")
+	net.advance(1000)
+	_check(net.side("g3").session.local_slot == 1, "Q1: g3 now plays in slot 1")
+	_check(not net.guest_input("g1", "late"), "Q1: g1's own session no longer sends input")
+	var before := host.rejects_of("g1", "unauthorized-sender")
+	net.inject(CouchEnvelope.KIND_INPUT, "g1", {"t": "late"})
+	_check(host.inputs_from("g1") == 0 and host.rejects_of("g1", "unauthorized-sender") == before + 1, "Q1: an input from g1 is refused at the host once it left the game")
+
+
+func _case_q2() -> void:
+	print("Q2: legacy, the pinned guest leaves the game")
+	var h := _ps("h", "host", 0, "playing")
+	var net := _net(0)
+	net.boot([h, _ps("g1", "guest", 1, "playing"), _ps("g2", "guest", 2, "playing")])
+	net.advance(1000)
+	var host := net.host()
+	var old_epoch := host.session.epoch
+	var mark := host.events.size()
+	net.set_roster([h, _ps("g1", "guest", 1, "browsing"), _ps("g2", "guest", 2, "playing")])
+	net.advance(CouchLeftGame.SETTLE_MS)
+	_check(_slice(host.events, mark) == ["stopped:authorized-peer-left", "started"], "Q2: stopped(authorized-peer-left) then a new session")
+	_check(host.started[-1]["peer"] == "g2" and host.started[-1]["epoch"] != old_epoch, "Q2: the new session pins g2 under a new epoch")
+
+
+func _case_q3() -> void:
+	print("Q3: a reload's moment of lobby, away, and a row that never played change nothing")
+	var h := _ps("h", "host", 0, "playing")
+	var net := _net(2)
+	net.boot([h, _ps("g1", "guest", 1, "playing"), _ps("g2", "guest", 2, "lobby")])
+	net.advance(1000)
+	var host := net.host()
+	var mark := host.events.size()
+	# A reload: disconnected, back, lobby for a moment, playing.
+	net.set_roster([h, _ps("g1", "guest", 1, "disconnected"), _ps("g2", "guest", 2, "lobby")])
+	net.advance(1000)
+	net.set_roster([h, _ps("g1", "guest", 1, "lobby"), _ps("g2", "guest", 2, "lobby")])
+	net.advance(CouchLeftGame.SETTLE_MS - 1)
+	net.set_roster([h, _ps("g1", "guest", 1, "playing"), _ps("g2", "guest", 2, "lobby")])
+	# Away for a long time.
+	net.set_roster([h, _ps("g1", "guest", 1, "disconnected"), _ps("g2", "guest", 2, "lobby")])
+	net.advance(30_000)
+	_check(_slice(host.events, mark).is_empty() and host.stopped.is_empty(), "Q3: no slot change and no stop")
+	_check(host.session.slots == {"h": 0, "g1": 1, "g2": 2}, "Q3: g1 keeps its slot, and g2 (never playing) keeps its own")
+	# A slow reload: back from the drop and straight to lobby while its game loads.
+	mark = host.events.size()
+	net.set_roster([h, _ps("g1", "guest", 1, "playing"), _ps("g2", "guest", 2, "lobby")])
+	net.set_roster([h, _ps("g1", "guest", 1, "lobby"), _ps("g2", "guest", 2, "lobby")])
+	net.advance(30_000)
+	net.set_roster([h, _ps("g1", "guest", 1, "playing"), _ps("g2", "guest", 2, "lobby")])
+	net.advance(1000)
+	_check(_slice(host.events, mark).is_empty() and host.session.slots == {"h": 0, "g1": 1, "g2": 2}, "Q3: a reload whose game takes 30 s to load keeps its slot")
+
+
+func _case_q4() -> void:
+	print("Q4: a guest who left the game and comes back is an arrival")
+	var h := _ps("h", "host", 0, "playing")
+	var net := _net(2)
+	net.boot([h, _ps("g1", "guest", 1, "playing"), _ps("g2", "guest", 2, "playing")])
+	net.advance(1000)
+	var host := net.host()
+	net.set_roster([h, _ps("g1", "guest", 1, "lobby"), _ps("g2", "guest", 2, "playing")])
+	net.advance(CouchLeftGame.SETTLE_MS)
+	var mark := host.events.size()
+	net.set_roster([h, _ps("g1", "guest", 1, "playing"), _ps("g2", "guest", 2, "playing")])
+	net.advance(1000)
+	_check(_slice(host.events, mark) == ["joined:g1:1"], "Q4: reading playing again is player_joined(g1,1)")
+	_check(host.session.slots == {"h": 0, "g1": 1, "g2": 2}, "Q4: g1 has its slot back")
+	# A host whose row reads off the game is the platform's to end, not the
+	# session's: the guest's session carries on.
+	var net2 := _net(0)
+	net2.boot([h, _ps("g1", "guest", 1, "playing")])
+	net2.advance(1000)
+	var g1 := net2.side("g1")
+	net2.set_roster([_ps("h", "host", 0, "lobby"), _ps("g1", "guest", 1, "playing")])
+	net2.advance(CouchLeftGame.SETTLE_MS + 1000)
+	_check(g1.stopped.is_empty() and g1.session.active, "Q4: a guest's session doesn't stop when the host's row reads lobby")
+
+
+func _case_q5() -> void:
+	print("Q5: two members; the guest leaves the game")
+	var h := _ps("h", "host", 0, "playing")
+	for mode in [[0, false, ["stopped:authorized-peer-left"]], [2, false, ["stopped:roster-too-small"]], [2, true, ["left:g1:1"]]]:
+		var net := _net(int(mode[0]))
+		net.drop_in = bool(mode[1])
+		net.boot([h, _ps("g1", "guest", 1, "playing")])
+		net.advance(1000)
+		var host := net.host()
+		var mark := host.events.size()
+		net.set_roster([h, _ps("g1", "guest", 1, "lobby")])
+		net.advance(CouchLeftGame.SETTLE_MS)
+		_check(_slice(host.events, mark) == mode[2], "Q5: n=%d drop_in=%s -> %s (got %s)" % [mode[0], mode[1], mode[2], _slice(host.events, mark)])
+	# A leaver whose reconnect was pending gets no more hellos once it left.
+	var net2 := _net(2)
+	net2.boot([h, _ps("g1", "guest", 1, "playing"), _ps("g2", "guest", 2, "playing")])
+	net2.advance(1000)
+	net2.sides.erase("g1")   # it stops answering, so the reconnect stays pending
+	net2.set_roster([h, _ps("g1", "guest", 1, "lobby"), _ps("g2", "guest", 2, "playing")])
+	net2.gap("h", "g1", "peer-reconnected")
+	net2.advance(CouchLeftGame.SETTLE_MS)
+	var wire_mark := net2.wire.size()
+	net2.advance(2000)
+	var to_g1 := 0
+	for i in range(wire_mark, net2.wire.size()):
+		var w: Dictionary = net2.wire[i]
+		if w["from"] == "h" and w["to"] == "peer:g1":
+			to_g1 += 1
+	_check(to_g1 == 0, "Q5: no reconnect hellos to a guest who left the game (got %d)" % to_g1)

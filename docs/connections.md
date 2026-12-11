@@ -65,6 +65,20 @@ With `CouchSession` (see [Sessions](../README.md#sessions)):
   with the status `"disconnected"`, so it keeps its input slot for the platform's
   60 seconds. After that the player has left, and a multi-slot session frees the
   slot (`player_left`).
+- **A player who leaves the game but stays in the room has left it.** Their
+  row read `"playing"` and now reads `"lobby"` or `"browsing"`. After 3 seconds
+  (`CouchLeftGame.SETTLE_MS`) the session treats them as gone from the roster:
+  a multi-slot session frees their slot (`player_left`), and with one slot the
+  session stops `"authorized-peer-left"` and pins the next guest. A reloading
+  web guest reads `"lobby"` until its game has loaded again, right after its
+  row comes back from `"disconnected"`. A row that goes off the game within
+  5 seconds of such a return is treated as reloading and keeps its place for
+  up to the platform's 60 second away limit (`RELOAD_SETTLE_MS`). Reading
+  `"playing"` again is an arrival. Away (`"disconnected"`) is never leaving and
+  cancels the wait, and a row that hasn't read `"playing"` yet is still
+  arriving.
+  A host whose row reads off the game is left to the platform, which ends the
+  game for everyone.
 - **A reconnect is resynced.** When a guest comes back, the host asks it to hello
   again and sends it a fresh baseline. The guest's session emits
   `session_stopped("link-reset")`, then `session_started`, and sends no gameplay
@@ -247,7 +261,11 @@ for the platform's own end to arrive), 120 s on Steam (its recovery window),
 
 For every other player: `connected`, `away` or `gone`. Like the platform,
 `away` only shows after 10 quiet seconds (`AWAY_QUIET_MS`), so a short drop
-reports nothing. The local player is never reported. Read them at any time
+reports nothing. A player is `gone` when their row leaves the roster, or when
+they left the game and stayed in the room (their row read `"playing"`, then
+`"lobby"` or `"browsing"` for 3 seconds, or up to 60 seconds right after coming
+back from a drop, since that's a reload); reading `"playing"` again makes them
+`connected`. The local player is never reported. Read them at any time
 with `get_player_state(user_id)` or `get_players_state()`.
 
 ### The host away on the web

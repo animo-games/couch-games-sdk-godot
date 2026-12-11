@@ -10,7 +10,8 @@
 ##   C  connection states: host, guest, resync reasons, host-left off and on
 ##      the web, the hold timeout, the lobby's own states, ending once.
 ##   P  player states: away only after the 10 s quiet stretch, back, gone,
-##      newcomers, the local player never reported, the away host on the web.
+##      newcomers, the local player never reported, the away host on the web,
+##      and a player who left the game but stayed in the room (P4).
 ##   T  player-facing text and the overlay's lines: nothing on the web, delays,
 ##      every end reason described.
 ##   W  the hand-wired warning: bind() marks a real CouchSession as bound.
@@ -43,6 +44,7 @@ func _initialize() -> void:
 	_case_p1_away_after_quiet()
 	_case_p2_gone_and_new()
 	_case_p3_host_away_on_web()
+	_case_p4_left_game()
 	_case_t1_text()
 	_case_t2_overlay_lines()
 	_case_t3_overlay_node()
@@ -360,6 +362,110 @@ func _case_p3_host_away_on_web() -> void:
 	_check(v["players"] == [["host", CouchConnection.PLAYER_GONE]], "P3 off the web a missing host is gone (got %s)" % [v["players"]])
 	_free(u)
 	_free(v)
+
+
+func _case_p4_left_game() -> void:
+	var settle := CouchLeftGame.SETTLE_MS
+	# Read "playing", then "lobby" for the settle: gone, though the row stays.
+	var u := _make("mock", "host", _rows_host_guest())
+	var c: CouchConnection = u["c"]
+	c.poll(1000)
+	(u["l"] as _Lobby).set_rows(_rows_host_guest("lobby"))
+	c.poll(1000 + settle - 1)
+	_check(u["players"].is_empty(), "P4 nothing inside the settle: a reload reads lobby for a moment (got %s)" % [u["players"]])
+	c.poll(1000 + settle)
+	_check(u["players"] == [["g1", CouchConnection.PLAYER_GONE]], "P4 lobby for the settle after playing is gone (got %s)" % [u["players"]])
+	_check(c.get_player_state("g1") == CouchConnection.PLAYER_GONE, "P4 get_player_state says gone (got %s)" % c.get_player_state("g1"))
+	(u["l"] as _Lobby).set_rows(_rows_host_guest("browsing"))
+	c.poll(20_000)
+	_check(u["players"].size() == 1, "P4 gone is reported once while the row stays off the game (got %s)" % [u["players"]])
+	(u["l"] as _Lobby).set_rows(_rows_host_guest())
+	_check(u["players"][-1] == ["g1", CouchConnection.PLAYER_CONNECTED], "P4 reading playing again is an arrival (got %s)" % [u["players"]])
+	# Left the game, then the room; back later reading lobby: a fresh arrival.
+	(u["l"] as _Lobby).set_rows(_rows_host_guest("lobby"))
+	c.poll(30_000)
+	(u["l"] as _Lobby).set_rows([_rows_host_guest()[0]])
+	(u["l"] as _Lobby).set_rows(_rows_host_guest("lobby"))
+	c.poll(60_000)
+	_check(u["players"][-1] == ["g1", CouchConnection.PLAYER_CONNECTED] and c.get_player_state("g1") == CouchConnection.PLAYER_CONNECTED, "P4 back in the room after leaving it starts fresh: connected (got %s)" % [u["players"]])
+	# A reload: playing -> disconnected -> playing -> lobby -> playing, quickly.
+	var v := _make("mock", "host", _rows_host_guest())
+	var vc: CouchConnection = v["c"]
+	vc.poll(1000)
+	(v["l"] as _Lobby).set_rows(_rows_host_guest("disconnected"))
+	vc.poll(2000)
+	(v["l"] as _Lobby).set_rows(_rows_host_guest())
+	(v["l"] as _Lobby).set_rows(_rows_host_guest("lobby"))
+	vc.poll(2000 + settle - 1)
+	(v["l"] as _Lobby).set_rows(_rows_host_guest())
+	vc.poll(30_000)
+	_check(v["players"].is_empty(), "P4 a reload's moment of lobby reports nothing (got %s)" % [v["players"]])
+	# A slow reload: lobby right after coming back waits out the away limit.
+	(v["l"] as _Lobby).set_rows(_rows_host_guest("disconnected"))
+	vc.poll(31_000)
+	(v["l"] as _Lobby).set_rows(_rows_host_guest())
+	(v["l"] as _Lobby).set_rows(_rows_host_guest("lobby"))
+	vc.poll(31_000 + CouchLeftGame.RELOAD_SETTLE_MS - 1)
+	_check(vc.get_player_state("g1") != CouchConnection.PLAYER_GONE, "P4 a reload whose game takes 59 s to load keeps its place (got %s)" % vc.get_player_state("g1"))
+	vc.poll(31_000 + CouchLeftGame.RELOAD_SETTLE_MS)
+	_check(vc.get_player_state("g1") == CouchConnection.PLAYER_GONE, "P4 a reload still off the game after the away limit has left (got %s)" % vc.get_player_state("g1"))
+	# Back from a drop, playing a while, then leaving on purpose: the short settle.
+	var r := _make("mock", "host", _rows_host_guest())
+	var rc: CouchConnection = r["c"]
+	rc.poll(1000)
+	(r["l"] as _Lobby).set_rows(_rows_host_guest("disconnected"))
+	rc.poll(2000)
+	(r["l"] as _Lobby).set_rows(_rows_host_guest())
+	rc.poll(2000 + CouchLeftGame.RELOAD_WINDOW_MS + 1)
+	(r["l"] as _Lobby).set_rows(_rows_host_guest("lobby"))
+	rc.poll(2000 + CouchLeftGame.RELOAD_WINDOW_MS + 1 + settle)
+	_check(rc.get_player_state("g1") == CouchConnection.PLAYER_GONE, "P4 leaving more than RELOAD_WINDOW_MS after a return is noticed after the short settle (got %s)" % rc.get_player_state("g1"))
+	_free(r)
+	# Never read playing: arriving, not leaving.
+	var w := _make("mock", "host", _rows_host_guest("lobby"))
+	var wc: CouchConnection = w["c"]
+	wc.poll(30_000)
+	_check(w["players"].is_empty() and wc.get_player_state("g1") == CouchConnection.PLAYER_CONNECTED, "P4 a row that never read playing is not leaving (got %s)" % [w["players"]])
+	# Away is not leaving: disconnected starts no settle.
+	var x := _make("mock", "host", _rows_host_guest())
+	var xc: CouchConnection = x["c"]
+	xc.poll(1000)
+	(x["l"] as _Lobby).set_rows(_rows_host_guest("disconnected"))
+	xc.poll(1000 + settle)
+	_check(x["players"].is_empty(), "P4 disconnected is away, never left the game (got %s)" % [x["players"]])
+	# Lobby, then a drop inside the settle: away, not left.
+	(x["l"] as _Lobby).set_rows(_rows_host_guest())
+	xc.poll(10_000)
+	(x["l"] as _Lobby).set_rows(_rows_host_guest("lobby"))
+	xc.poll(10_500)
+	(x["l"] as _Lobby).set_rows(_rows_host_guest("disconnected"))
+	xc.poll(10_000 + settle + 1)
+	_check(xc.get_player_state("g1") != CouchConnection.PLAYER_GONE, "P4 a drop inside the settle cancels it: away, not left (got %s)" % xc.get_player_state("g1"))
+	# Closed inside a settle: nothing more is reported.
+	var z := _make("mock", "host", _rows_host_guest())
+	var zc: CouchConnection = z["c"]
+	zc.poll(1000)
+	(z["l"] as _Lobby).set_rows(_rows_host_guest("lobby"))
+	zc.close()
+	var after_close: int = z["players"].size()
+	zc.poll(1000 + settle)
+	_check(z["players"].size() == after_close, "P4 a closed connection reports nothing when a settle runs out (got %s)" % [z["players"]])
+	# On the web, a host who left the game is gone, not an away host.
+	var y := _make("web", "g1", _rows_host_guest())
+	var yc: CouchConnection = y["c"]
+	_start_guest(y)
+	yc.poll(1000)
+	var host_left_rows := _rows_host_guest()
+	host_left_rows[0] = {"user_id": "host", "username": "Hana", "role": "host", "status": "lobby"}
+	(y["l"] as _Lobby).set_rows(host_left_rows)
+	yc.poll(1000 + settle)
+	_check(yc.get_player_state("host") == CouchConnection.PLAYER_GONE, "P4 on the web a host who left the game is gone, not away (got %s)" % yc.get_player_state("host"))
+	_free(u)
+	_free(v)
+	_free(w)
+	_free(x)
+	_free(y)
+	_free(z)
 
 
 # --- T: text -------------------------------------------------------------------

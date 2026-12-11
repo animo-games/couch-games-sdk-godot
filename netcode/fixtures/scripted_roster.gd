@@ -85,5 +85,6 @@ static func _translate(players: Array) -> Array:
 			"username": str(d.get("username", "")),
 			"role": str(d.get("role", "")),
 			"controller_slot": int(d.get("controllerSlot", -1)),
+			"status": str(d.get("status", "")),
 		})
 	return translated

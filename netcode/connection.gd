@@ -127,6 +127,8 @@ var _since_ms := 0                 # when _state was entered
 var _now_ms := 0
 var _session: Object = null
 var _lobby: Object = null
+var _left_game := CouchLeftGame.new()
+var _rows: Array = []
 var _host_id := ""
 var _host_name := ""
 var _players: Dictionary = {}      # user_id -> {state, name, quiet_since (-1 when present)}
@@ -200,6 +202,8 @@ func close() -> void:
 
 func poll(now_ms: int) -> void:
 	_now_ms = now_ms
+	if _lobby != null and _left_game.tick(now_ms):
+		_on_players(_rows)
 	if _state == STATE_RECONNECTING and now_ms - _since_ms >= hold_ms:
 		_end(END_RECONNECT_TIMED_OUT)
 	for user_id in _players:
@@ -322,10 +326,17 @@ func _on_lobby_state(lobby_state: String) -> void:
 
 func _on_players(rows: Array) -> void:
 	var my_id := _local_id()
+	_rows = rows
+	var statuses := {}
+	for row in rows:
+		var user_id := _field(row, "user_id", "userId")
+		if not user_id.is_empty() and user_id != my_id:
+			statuses[user_id] = _field(row, "status", "status")
+	_left_game.observe(statuses, _now_ms)
 	var present := {}
 	for row in rows:
 		var user_id := _field(row, "user_id", "userId")
-		if user_id.is_empty() or user_id == my_id:
+		if user_id.is_empty() or user_id == my_id or _left_game.has_left(user_id):
 			continue
 		present[user_id] = true
 		var name := _field(row, "username", "username")
@@ -346,7 +357,7 @@ func _on_players(rows: Array) -> void:
 		if present.has(user_id):
 			continue
 		var p: Dictionary = _players[user_id]
-		if platform_ui and not _is_host and user_id == _host_id and _state != STATE_ENDED:
+		if platform_ui and not _is_host and user_id == _host_id and _state != STATE_ENDED and not _left_game.has_left(user_id):
 			# 0078: an away host is left out of the roster, not marked.
 			if p["quiet_since"] < 0:
 				p["quiet_since"] = _now_ms
@@ -436,6 +447,8 @@ func _release() -> void:
 			_lobby.disconnect("state_changed", _on_lobby_state)
 	_session = null
 	_lobby = null
+	_rows = []
+	_left_game = CouchLeftGame.new()
 
 
 func _log(line: String) -> void:

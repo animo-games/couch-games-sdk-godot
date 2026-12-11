@@ -205,6 +205,7 @@ var connection_bound: bool:
 		return _connection_bound
 
 var _roster: Object
+var _left_game := CouchLeftGame.new()   # guests who left the game, read as gone from the roster
 var _transport: Object
 
 ## Guest: no gameplay sends until a fresh snapshot after a link reset.
@@ -294,7 +295,7 @@ func evaluate(now_ms: int) -> void:
 		stop("lobby-unavailable")
 		return
 
-	var players: Array = _roster.get_players()
+	var players: Array = _in_game(_roster.get_players())
 	if players.size() < 2:
 		# The specific reason beats the generic one when it applies. A
 		# two-player roster losing the pinned guest is BOTH "too small" and
@@ -352,6 +353,10 @@ func evaluate(now_ms: int) -> void:
 ## Call every frame; drives the guest hello retry.
 func poll(now_ms: int) -> void:
 	_now_ms = now_ms
+	if _left_game.tick(now_ms) and _roster != null:
+		# A guest's settle ran out: it left the game, so slots change as if it
+		# had left the roster.
+		evaluate(now_ms)
 	_expire_held_intents()
 	if _engaged and _is_host and now_ms >= _next_hello_retry_ms and not _peer_handshakes.is_empty():
 		_next_hello_retry_ms = now_ms + HELLO_RETRY_MS
@@ -508,6 +513,7 @@ func _reconcile_slots(players: Array) -> void:
 		_slots.erase(uid)
 		_trackers.erase(uid)
 		_last_hello_state_request_ms.erase(uid)
+		_peer_handshakes.erase(uid)   # no more reconnect hellos to a leaver still in the room
 		changed = true
 		if old_slot >= SLOT_GUEST:
 			player_left.emit(uid, old_slot)
@@ -587,7 +593,7 @@ func _pick_authorized_guest() -> Variant:
 
 ## The guest ordering shared by the legacy pick and multi-mode slot assignment.
 func _sorted_guests() -> Array:
-	var guests: Array = _roster.get_guests()
+	var guests: Array = _roster.get_guests().filter(func(g): return not _left_game.has_left(_field_string(g, "user_id")))
 	guests.sort_custom(func(a, b):
 		var slot_a := _field_int(a, "controller_slot", -1)
 		var slot_b := _field_int(b, "controller_slot", -1)
@@ -596,6 +602,22 @@ func _sorted_guests() -> Array:
 		return slot_a < slot_b
 	)
 	return guests
+
+
+## The roster without the guests who left the game but stayed in the room
+## (CouchLeftGame): to the session they have left. Updates who has left first.
+## The host is never dropped here: a host leaving the game ends the room on
+## the platform, and off it the session's own host checks apply.
+func _in_game(players: Array) -> Array:
+	var my_id := _field_string(_roster.get_me(), "user_id")
+	var host_id := _field_string(_roster.get_host(), "user_id")
+	var statuses := {}
+	for player in players:
+		var user_id := _field_string(player, "user_id")
+		if user_id != my_id and user_id != host_id:
+			statuses[user_id] = _field_string(player, "status")
+	_left_game.observe(statuses, _now_ms)
+	return players.filter(func(p): return not _left_game.has_left(_field_string(p, "user_id")))
 
 
 func _has_player(players: Array, user_id: String) -> bool:
