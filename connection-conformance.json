@@ -1,0 +1,455 @@
+{
+  "contractVersion": 1,
+  "sdk": "couch-games-sdk-godot",
+  "role": "reference",
+  "gates": {
+    "G12": "netcode/fixtures/run_routed_session.gd",
+    "G13": "netcode/fixtures/run_session_players.gd",
+    "G19": "netcode/fixtures/run_lobby_away.gd",
+    "G20": "netcode/fixtures/run_connection.gd",
+    "G21": "netcode/fixtures/run_intent_hold.gd",
+    "G22": "netcode/fixtures/run_lobby_driver.gd",
+    "G23": "netcode/fixtures/run_rollback_adapter.gd",
+    "G24": "netcode/fixtures/run_state_moves.gd"
+  },
+  "constants": {
+    "connectionStates": {
+      "file": "netcode/connection.gd",
+      "consts": [
+        "STATE_CONNECTING",
+        "STATE_SYNCING",
+        "STATE_LIVE",
+        "STATE_RECONNECTING",
+        "STATE_ENDED"
+      ]
+    },
+    "playerStates": {
+      "file": "netcode/connection.gd",
+      "consts": [
+        "PLAYER_CONNECTED",
+        "PLAYER_AWAY",
+        "PLAYER_GONE"
+      ]
+    },
+    "endReasons": {
+      "file": "netcode/connection.gd",
+      "const": "END_REASONS"
+    },
+    "hostStaysLiveStops": {
+      "file": "netcode/connection.gd",
+      "const": "HOST_STAYS_LIVE_STOPS"
+    },
+    "rosterStatuses.inGame": {
+      "file": "netcode/left_game.gd",
+      "const": "STATUS_PLAYING"
+    },
+    "rosterStatuses.away": {
+      "file": "netcode/left_game.gd",
+      "const": "STATUS_DISCONNECTED"
+    },
+    "timingsMs.awayQuiet": {
+      "file": "netcode/connection.gd",
+      "const": "AWAY_QUIET_MS"
+    },
+    "timingsMs.overlayDelay": {
+      "file": "netcode/connection.gd",
+      "const": "OVERLAY_DELAY_MS"
+    },
+    "timingsMs.pathCheck": {
+      "file": "netcode/connection.gd",
+      "const": "PATH_CHECK_MS"
+    },
+    "timingsMs.leftGameSettle": {
+      "file": "netcode/left_game.gd",
+      "const": "SETTLE_MS"
+    },
+    "timingsMs.leftGameReloadWindow": {
+      "file": "netcode/left_game.gd",
+      "const": "RELOAD_WINDOW_MS"
+    },
+    "timingsMs.leftGameReloadSettle": {
+      "file": "netcode/left_game.gd",
+      "const": "RELOAD_SETTLE_MS"
+    },
+    "timingsMs.holdWeb": {
+      "file": "netcode/connection.gd",
+      "pattern": "\"web\": ([0-9_]+)"
+    },
+    "timingsMs.holdSteam": {
+      "file": "netcode/connection.gd",
+      "pattern": "\"steam\": ([0-9_]+)\\}"
+    },
+    "timingsMs.holdOther": {
+      "file": "netcode/connection.gd",
+      "pattern": "\\.get\\(platform, ([0-9_]+)\\)"
+    },
+    "timingsMs.helloAnswerMinInterval": {
+      "file": "netcode/couch_session.gd",
+      "const": "HELLO_STATE_REQUEST_MIN_INTERVAL_MS"
+    },
+    "timingsMs.stateWorldWait": {
+      "file": "netcode/couch_session.gd",
+      "const": "STATE_WORLD_WAIT_MS"
+    },
+    "timingsMs.intentHold": {
+      "file": "netcode/session_policy.gd",
+      "pattern": "var intent_hold_ms: int = ([0-9_]+)"
+    },
+    "timingsMs.routeLinkDeadline": {
+      "file": "netcode/routed_transport.gd",
+      "const": "DEFAULT_LINK_DEADLINE_MS"
+    },
+    "limits.intentHoldLimit": {
+      "file": "netcode/session_policy.gd",
+      "pattern": "var intent_hold_limit: int = ([0-9_]+)"
+    },
+    "limits.stateHoldLimit": {
+      "file": "netcode/session_policy.gd",
+      "pattern": "var state_hold_limit: int = ([0-9_]+)"
+    },
+    "limits.stateMoveMaxBytes": {
+      "file": "netcode/couch_session.gd",
+      "const": "STATE_MOVE_MAX_BYTES"
+    },
+    "limits.stateReplayMaxMoves": {
+      "file": "netcode/couch_session.gd",
+      "const": "STATE_BATCH"
+    },
+    "limits.stateReplayMaxBytes": {
+      "file": "netcode/couch_session.gd",
+      "const": "STATE_BATCH_BYTES"
+    },
+    "reconnectingStops": {
+      "file": "netcode/connection.gd",
+      "const": "RESYNC_STOPS"
+    },
+    "limits.defaultMaxInputPlayers": {
+      "file": "netcode/session_policy.gd",
+      "pattern": "var max_input_players: int = ([0-9_]+)"
+    }
+  },
+  "unmapped": {
+    "reconnectingReasons": "Not one constant: REASON_HOST_AWAY and REASON_OWN_CONNECTION in netcode/connection.gd, the session's RESYNC_STOPS, and roster-too-small on the web. G20 C2 and C4 check them.",
+    "heldIntentDropReasons": "String literals in netcode/couch_session.gd (\"expired\", \"slot-lost\") and the host's \"host-restarted\" stop; G21 H4, H5 and H9 check them.",
+    "refusalReasons": "\"handshake-required\" is a literal in netcode/couch_session.gd; G24 S12 checks it.",
+    "timingsMs.awayLimit": "The platform's 60 s away limit (decision 0078); the SDK holds nothing past it. holdWeb is built on it.",
+    "timingsMs.peerDepartureGrace": "The platform's 30 s signaling grace (decision 0021); the SDK doesn't time it."
+  },
+  "words": {
+    "file": "netcode/connection.gd",
+    "placeholder": "%s",
+    "literals": {
+      "reconnecting": "Reconnecting…",
+      "playerAway": "%s's away",
+      "playerAwayNoName": "A player",
+      "host-left": "%s left the game",
+      "host-leftNoName": "The host",
+      "connection-lost": "Lost the connection to the game",
+      "reconnect-timed-out": "Couldn't reconnect in time",
+      "left": "You left the game"
+    }
+  },
+  "rules": {
+    "3.1": {
+      "status": "built",
+      "tests": [
+        "G20.C1"
+      ]
+    },
+    "3.2": {
+      "status": "built",
+      "tests": [
+        "G20.C2",
+        "G23.A1"
+      ]
+    },
+    "3.3": {
+      "status": "built",
+      "tests": [
+        "G20.C2",
+        "G20.E1",
+        "G23.A2"
+      ]
+    },
+    "3.4a": {
+      "status": "built",
+      "tests": [
+        "G20.C4"
+      ]
+    },
+    "3.4b": {
+      "status": "built",
+      "tests": [
+        "G20.C3"
+      ],
+      "note": "The too-small roster ending connection-lost off the web is built but not gated yet."
+    },
+    "3.4c": {
+      "status": "not-built",
+      "tests": [],
+      "today": "The host role moving isn't read: on the web the guest's session stops host-left, the connection reads it as host-away and ends reconnect-timed-out after the hold."
+    },
+    "3.5": {
+      "status": "partial",
+      "tests": [
+        "G20.C6"
+      ],
+      "today": "Only where the backend reports its lobby connection, which is Steam. On the web nothing reports it, so a dropped guest stays live until the host's resync after it is back."
+    },
+    "3.6": {
+      "status": "partial",
+      "tests": [
+        "G20.C5"
+      ],
+      "today": "The hold restarts when the reason changes, so a chain of reasons can last longer."
+    },
+    "3.7": {
+      "status": "built",
+      "tests": [
+        "G20.C7"
+      ]
+    },
+    "3.8": {
+      "status": "built",
+      "tests": [
+        "G20.C1",
+        "G20.C3",
+        "G20.C8"
+      ]
+    },
+    "4.1": {
+      "status": "built",
+      "tests": [
+        "G20.P1"
+      ]
+    },
+    "4.2": {
+      "status": "partial",
+      "tests": [
+        "G20.P2",
+        "G20.P3"
+      ],
+      "today": "A guest learns who the host is at its first session start, so a host missing before that is reported gone."
+    },
+    "4.3": {
+      "status": "built",
+      "tests": [
+        "G20.P4",
+        "G13.Q"
+      ]
+    },
+    "4.4": {
+      "status": "built",
+      "tests": [
+        "G20.P1",
+        "G20.P2",
+        "G20.P3"
+      ]
+    },
+    "5.1": {
+      "status": "partial",
+      "tests": [
+        "G20.T3"
+      ],
+      "today": "A web resync not caused by your own connection or an away host shows nothing anywhere: the SDK draws nothing and the platform doesn't know about it."
+    },
+    "5.2": {
+      "status": "built",
+      "tests": [
+        "G20.T2",
+        "G20.T3"
+      ]
+    },
+    "5.3": {
+      "status": "built",
+      "tests": [
+        "G20.T1",
+        "G20.T2"
+      ]
+    },
+    "5.4": {
+      "status": "built",
+      "tests": []
+    },
+    "6.reconnect.1": {
+      "status": "built",
+      "tests": [
+        "G19.A"
+      ]
+    },
+    "6.reconnect.2": {
+      "status": "built",
+      "tests": [
+        "G13.R3",
+        "G19.B"
+      ]
+    },
+    "6.reconnect.3": {
+      "status": "built",
+      "tests": []
+    },
+    "6.reconnect.4": {
+      "status": "built",
+      "tests": [
+        "G13.R2"
+      ]
+    },
+    "6.reconnect.5": {
+      "status": "built",
+      "tests": [
+        "G13.R1"
+      ]
+    },
+    "6.moves.1": {
+      "status": "built",
+      "tests": [
+        "G24.S"
+      ]
+    },
+    "6.moves.2": {
+      "status": "partial",
+      "tests": [
+        "G24.S12"
+      ],
+      "today": "Not gated yet. An intent sent before the guest hears of the link reset is lost."
+    },
+    "6.intents.1": {
+      "status": "built",
+      "tests": [
+        "G21.H1",
+        "G21.H2",
+        "G21.H11",
+        "G21.H6"
+      ]
+    },
+    "6.intents.2": {
+      "status": "built",
+      "tests": [
+        "G21.H12",
+        "G21.H5"
+      ]
+    },
+    "6.intents.3": {
+      "status": "built",
+      "tests": [
+        "G21.H13",
+        "G21.H14",
+        "G21.H3"
+      ]
+    },
+    "6.intents.4": {
+      "status": "built",
+      "tests": [
+        "G21.H4",
+        "G21.H5",
+        "G21.H9"
+      ]
+    },
+    "6.intents.5": {
+      "status": "built",
+      "tests": [
+        "G21.H7",
+        "G21.H8"
+      ]
+    },
+    "6.slots.1": {
+      "status": "built",
+      "tests": [
+        "G13.M"
+      ]
+    },
+    "6.slots.2": {
+      "status": "built",
+      "tests": [
+        "G13.M",
+        "G13.M8",
+        "G22.D6"
+      ]
+    },
+    "6.routing.1": {
+      "status": "built",
+      "tests": [
+        "G12.F1",
+        "G12.F2",
+        "G12.F3"
+      ]
+    },
+    "6.routing.2": {
+      "status": "built",
+      "tests": [
+        "G12.F4"
+      ]
+    },
+    "6.routing.3": {
+      "status": "built",
+      "tests": [
+        "G12.F6",
+        "G22.D4"
+      ]
+    },
+    "6.routing.4": {
+      "status": "built",
+      "tests": [
+        "G12.F7",
+        "G22.D5"
+      ]
+    },
+    "6.routing.5": {
+      "status": "built",
+      "tests": [
+        "G20.D1",
+        "G20.D2",
+        "G20.D3",
+        "G20.D4"
+      ]
+    },
+    "6.dropin.1": {
+      "status": "built",
+      "tests": [
+        "G22.D6"
+      ]
+    },
+    "6.dropin.2": {
+      "status": "built",
+      "tests": []
+    },
+    "6.dropin.3": {
+      "status": "built",
+      "tests": [
+        "G22.D7"
+      ]
+    },
+    "7.states": {
+      "status": "built",
+      "tests": [
+        "G23.A1",
+        "G23.A2",
+        "G23.A3",
+        "G23.A4"
+      ]
+    },
+    "7.1": {
+      "status": "built",
+      "tests": [
+        "G23.A5",
+        "G23.A6"
+      ]
+    },
+    "7.2": {
+      "status": "built",
+      "tests": [
+        "G23.A3"
+      ]
+    },
+    "7.3": {
+      "status": "built",
+      "tests": []
+    },
+    "7.4": {
+      "status": "built",
+      "tests": [
+        "G23.A9"
+      ]
+    }
+  }
+}

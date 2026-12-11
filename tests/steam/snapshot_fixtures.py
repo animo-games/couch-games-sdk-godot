@@ -17,7 +17,8 @@ dirty = subprocess.check_output(['git', '-C', str(checkout), 'status', '--porcel
 if dirty or commit != LOCK['fixtures']['commit'] or fixture_digest(checkout) != LOCK['fixtures']['content_sha256']:
     raise SystemExit('Checkout/content does not match the authoritative fixture pin; update the lock explicitly first')
 paths = [checkout / 'manifest.json', *sorted((checkout / 'data').rglob('*.json')),
-         *sorted((checkout / 'transport').rglob('*.json'))]
+         *sorted((checkout / 'transport').rglob('*.json')),
+         *sorted((checkout / 'connection').rglob('*.json'))]
 snapshot = SDK / 'tests/steam/corpus.zip'
 with zipfile.ZipFile(snapshot, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
     for path in paths:

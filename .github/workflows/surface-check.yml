@@ -18,3 +18,5 @@ jobs:
           python-version: "3.12"
       - name: Check SDK surface against README and sdk-surface.json
         run: python3 scripts/check_surface.py
+      - name: Check connection-conformance.json against the pinned connection contract manifest
+        run: python3 scripts/check_connection_conformance.py
