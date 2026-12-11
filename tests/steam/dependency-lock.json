@@ -16,10 +16,10 @@
     "sha256": "98e9446921740d995bd9ca1be48798dc3c2ceed51e044a25ce18b3cff11f56e5"
   },
   "fixtures": {
-    "url": "https://api.github.com/repos/animo-games/couch-netcode-fixtures/zipball/bd0ccee615850d98122833c030611aff4d59e175",
-    "commit": "bd0ccee615850d98122833c030611aff4d59e175",
-    "content_sha256": "bc9caef3cae0f7eabe87297adca52f10f9ffff7e07852341b7d6826b28bac73d",
+    "url": "https://api.github.com/repos/animo-games/couch-netcode-fixtures/zipball/1cf6f09b6ef1de77f99da2042aa1214904a80146",
+    "commit": "1cf6f09b6ef1de77f99da2042aa1214904a80146",
+    "content_sha256": "2ec8350d4141a083dbb3efe4cd57ae0c4de31a15a2787688a0e5095226b3005a",
     "snapshot": "tests/steam/corpus.zip",
-    "sha256": "7fbd32ec0da6081450c55b2fa09d4a460ca07e51295d6f589e319474c28b2fc1"
+    "sha256": "3ca427765608f625f9104072527b9d6d2d252f4f170801656e1aea60bf23a11c"
   }
 }

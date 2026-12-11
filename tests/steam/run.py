@@ -54,7 +54,7 @@ renderer/rendering_method="gl_compatibility"
         execute('import-webrtc', ['--editor', '--import', '--quit'])
         checks = [
             ('netcode/fixtures/run_fixtures.gd', '117 passed, 0 failed, 0 awaiting port', ['--fixtures=' + str(args.fixtures.resolve() / 'data')]),
-            ('netcode/fixtures/run_transport_fixtures.gd', '44 passed, 0 failed', ['--fixtures=' + str(args.fixtures.resolve() / 'transport/data')]),
+            ('netcode/fixtures/run_transport_fixtures.gd', '78 passed, 0 failed', ['--fixtures=' + str(args.fixtures.resolve() / 'transport/data')]),
             ('netcode/fixtures/run_session_players.gd', 'COUCH_SESSION_PLAYERS_OK:', []),
             ('netcode/fixtures/run_lobby_away.gd', 'COUCH_LOBBY_AWAY_OK:', []),
             ('netcode/fixtures/run_connection.gd', 'COUCH_CONNECTION_OK:', []),
@@ -62,6 +62,7 @@ renderer/rendering_method="gl_compatibility"
             ('netcode/fixtures/run_intent_hold.gd', 'COUCH_INTENT_HOLD_OK:', []),
             ('netcode/fixtures/run_lobby_driver.gd', 'COUCH_LOBBY_DRIVER_OK:', []),
             ('netcode/fixtures/run_rollback_adapter.gd', 'COUCH_ROLLBACK_ADAPTER_OK:', []),
+            ('netcode/fixtures/run_state_moves.gd', 'COUCH_STATE_MOVES_OK:', []),
             ('netcode/fixtures/run_transport_faults.gd', 'total assertions: 0 failed', []),
             ('tests/session_transport_test.gd', 'SESSION_TRANSPORT_TEST_OK', []),
             ('tests/webrtc_signaling_reconnect_test.gd', 'WEBRTC_SIGNALING_RECONNECT_TEST: PASS', []),
