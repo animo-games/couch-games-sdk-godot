@@ -15,14 +15,31 @@
 ##       the overlay says so after a second.
 ##   A3  a failure ends connection-lost and keeps the raw reason; only the
 ##       first failure counts.
-##   A4  a failure after the host left ends host-left off the web, and is the
-##       platform's host-away on the web.
+##   A4  a failure after the host left the lobby ends host-left off the web,
+##       and is the platform's host-away on the web. A guest who left the
+##       lobby ends the host's match player-left at once.
 ##   A5  a failure before the first segment still ends the connection.
 ##   A6  recovery signals before the first segment are ignored.
 ##   A7  close() ends left and lets go of every signal.
 ##   A8  with no link given, the controller's transport is used.
 ##   A9  player states come from the lobby as for any game.
-##   A10 bind() twice rebinds cleanly.
+##   A10 the guest leaves the game and stays in the room: the host ends
+##       player-left after the 3 s settle, before the stack fails, with the
+##       guest's name and failure_reason player-gone: g1.
+##   A11 the host does the same: the guest ends host-left with the host's
+##       name, off and on the web.
+##   A12 the stack fails during a leave's 3 s settle: the adapter waits for
+##       the settle, then ends player-left, or host-left for the host. A row
+##       that goes back to "playing" or "disconnected" first ends
+##       connection-lost. A row that leaves the room meanwhile ends
+##       player-left, or for a host on the web is away. The adapter's clock
+##       running ahead of its connection's still ends player-left.
+##   A13 a reload (disconnected, back, then "lobby") is not a leave: the stack
+##       fails at 15 s and the match ends connection-lost at once.
+##   A14 a row that was not in the match at its first segment (a spectator)
+##       leaves the game or the room, and nothing ends.
+##   A15 bind() twice rebinds cleanly, also with a wait in progress: the
+##       members, the leave settles and the wait start afresh.
 ##
 ## Exit codes: 0 = every check passed, 1 = at least one failed.
 extends SceneTree
@@ -42,7 +59,12 @@ func _initialize() -> void:
 	_case_a7_close()
 	_case_a8_transport_from_controller()
 	_case_a9_player_states()
-	_case_a10_rebind()
+	_case_a10_guest_left_game()
+	_case_a11_host_left_game()
+	_case_a12_failure_while_settling()
+	_case_a13_reload_is_not_a_leave()
+	_case_a14_spectator_leaves()
+	_case_a15_rebind()
 	if _failures == 0:
 		print("COUCH_ROLLBACK_ADAPTER_OK: %d check(s)" % _checks)
 	else:
@@ -77,6 +99,17 @@ func _rows(host_status: String = "playing", guest_status: String = "playing") ->
 		{"user_id": "host", "username": "Hana", "role": "host", "status": host_status},
 		{"user_id": "g1", "username": "Gus", "role": "guest", "status": guest_status},
 	]
+
+
+## Time moves to `now_ms`, then the roster reads `rows`.
+func _at(u: Dictionary, now_ms: int, rows: Variant = null) -> void:
+	(u["a"] as CouchRollbackAdapter).poll(now_ms)
+	if rows != null:
+		(u["l"] as _Lobby).set_rows(rows)
+
+
+func _end(u: Dictionary) -> String:
+	return (u["a"] as CouchRollbackAdapter).connection.end_reason
 
 
 func _start(u: Dictionary) -> void:
@@ -169,12 +202,13 @@ func _case_a4_host_left() -> void:
 	(u["c"] as _Controller).segment_failed.emit("session_failed: peer lost: host")
 	_check(_state(u) == CouchConnection.STATE_RECONNECTING and (u["a"] as CouchRollbackAdapter).connection.reason == CouchConnection.REASON_HOST_AWAY, "A4 on the web: the host is away, as the platform shows it (got %s / %s)" % [_state(u), (u["a"] as CouchRollbackAdapter).connection.reason])
 	_free(u)
-	# A guest that left, seen by the host: not host-left.
+	# A guest that left, seen by the host: not host-left. Out of the room is
+	# gone at once, so the match ends before the stack fails.
 	u = _make("host")
 	_start(u)
 	(u["l"] as _Lobby).set_rows([_rows()[0]])
 	(u["c"] as _Controller).segment_failed.emit("session_failed: peer lost: g1")
-	_check((u["a"] as CouchRollbackAdapter).connection.end_reason == CouchConnection.END_CONNECTION_LOST, "A4 the host whose guest left ends connection-lost")
+	_check(_end(u) == "player-left", "A4 the host whose guest left ends player-left (got %s)" % _end(u))
 	_free(u)
 
 
@@ -234,7 +268,175 @@ func _case_a9_player_states() -> void:
 	_free(u)
 
 
-func _case_a10_rebind() -> void:
+func _case_a10_guest_left_game() -> void:
+	var u := _make("host")
+	var a: CouchRollbackAdapter = u["a"]
+	var stops: Array = []
+	a.session_stopped.connect(func(r: String) -> void: stops.append(r))
+	_start(u)
+	# The guest's game unloads: the link drops and its row reads "lobby".
+	_at(u, 1000, _rows("playing", "lobby"))
+	(u["k"] as _Link).peer_recovery_started.emit("g1", 2)
+	_at(u, 3999)
+	_check(_state(u) == CouchConnection.STATE_RECONNECTING, "A10 still reconnecting while the leave settles (got %s)" % _state(u))
+	_at(u, 4000)
+	_check(_state(u) == CouchConnection.STATE_ENDED and _end(u) == "player-left", "A10 the host ends player-left once the guest counts as gone, at 3 s (got %s / %s)" % [_state(u), _end(u)])
+	_check(stops == [CouchRollbackAdapter.STOP_LINK_REBUILD, "player-left"], "A10 the adapter's stop is player-left (got %s)" % [stops])
+	_check(a.connection.overlay_lines() == ["Gus left the game"], "A10 the words name the guest who left (got %s)" % [a.connection.overlay_lines()])
+	_check(a.failure_reason == "player-gone: g1", "A10 failure_reason says the adapter ended it for a gone player (got %s)" % a.failure_reason)
+	(u["c"] as _Controller).segment_failed.emit("session_failed: peer lost: g1")
+	_check(a.failure_reason == "player-gone: g1" and _end(u) == "player-left" and u["states"].size() == 3, "A10 the stack failing later changes nothing (got %s, %s)" % [a.failure_reason, u["states"]])
+	_free(u)
+	# On the web the platform shows the words, but the end reason is the same.
+	u = _make("host", "web")
+	_start(u)
+	_at(u, 1000, _rows("playing", "lobby"))
+	_at(u, 4000)
+	_check(_end(u) == "player-left", "A10 on the web the host ends player-left too (got %s)" % _end(u))
+	_free(u)
+
+
+func _case_a11_host_left_game() -> void:
+	for platform in ["mock", "web"]:
+		var u := _make("g1", platform)
+		var a: CouchRollbackAdapter = u["a"]
+		_start(u)
+		_at(u, 1000, _rows("lobby", "playing"))
+		_at(u, 3999)
+		_check(_state(u) == CouchConnection.STATE_LIVE, "A11[%s] live while the host's leave settles (got %s)" % [platform, _state(u)])
+		_at(u, 4000)
+		_check(_end(u) == CouchConnection.END_HOST_LEFT, "A11[%s] the host left the game: host-left, not host-away (got %s / %s)" % [platform, _state(u), a.connection.reason])
+		_check(platform == "web" or a.connection.overlay_lines() == ["Hana left the game"], "A11[%s] with the host's name (got %s)" % [platform, a.connection.overlay_lines()])
+		_check(a.failure_reason == "player-gone: host", "A11[%s] failure_reason names the host (got %s)" % [platform, a.failure_reason])
+		_free(u)
+
+
+func _case_a12_failure_while_settling() -> void:
+	# The link fails fast, while the guest's leave is still settling.
+	var u := _make("host")
+	var a: CouchRollbackAdapter = u["a"]
+	_start(u)
+	_at(u, 1000, _rows("playing", "lobby"))
+	_at(u, 2000)
+	(u["c"] as _Controller).segment_failed.emit("session_failed: peer lost: g1")
+	_check(_state(u) == CouchConnection.STATE_LIVE, "A12 a failure during the settle waits for it (got %s / %s)" % [_state(u), _end(u)])
+	_at(u, 3999)
+	_check(_state(u) == CouchConnection.STATE_LIVE, "A12 still waiting just before the settle ends (got %s)" % _state(u))
+	_at(u, 4000)
+	_check(_end(u) == "player-left", "A12 then ends player-left (got %s)" % _end(u))
+	_check(a.connection.overlay_lines() == ["Gus left the game"], "A12 with the guest's name (got %s)" % [a.connection.overlay_lines()])
+	_check(a.failure_reason == "session_failed: peer lost: g1", "A12 the stack failed, so failure_reason is its own words (got %s)" % a.failure_reason)
+	_free(u)
+	# The row goes back before the settle ends: the leave never happened.
+	for back in ["playing", "disconnected"]:
+		u = _make("host")
+		_start(u)
+		_at(u, 1000, _rows("playing", "lobby"))
+		_at(u, 2000)
+		(u["k"] as _Link).transport_failed.emit("peer g1 connect timeout")
+		_at(u, 2500, _rows("playing", back))
+		_check(_end(u) == CouchConnection.END_CONNECTION_LOST, "A12 a row back to %s before the settle ends: connection-lost at once (got %s / %s)" % [back, _state(u), _end(u)])
+		_at(u, 4000)
+		_check(_end(u) == CouchConnection.END_CONNECTION_LOST, "A12 and stays connection-lost after %s (got %s)" % [back, _end(u)])
+		_free(u)
+	# The host's deliberate leave, seen by the guest off the web: host-left.
+	u = _make("g1")
+	a = u["a"]
+	_start(u)
+	_at(u, 1000, _rows("lobby", "playing"))
+	_at(u, 2000)
+	(u["c"] as _Controller).segment_failed.emit("session_failed: peer lost: host")
+	_check(_state(u) == CouchConnection.STATE_LIVE, "A12 a guest waits on its host's leave too (got %s / %s)" % [_state(u), _end(u)])
+	_at(u, 4000)
+	_check(_end(u) == CouchConnection.END_HOST_LEFT and a.connection.overlay_lines() == ["Hana left the game"], "A12 the wait ends host-left for the host (got %s, %s)" % [_end(u), a.connection.overlay_lines()])
+	_free(u)
+	# The guest leaves the room during the wait, off the web: gone at once.
+	u = _make("host")
+	a = u["a"]
+	_start(u)
+	_at(u, 1000, _rows("playing", "lobby"))
+	_at(u, 2000)
+	(u["c"] as _Controller).segment_failed.emit("session_failed: peer lost: g1")
+	_at(u, 2500, [_rows()[0]])
+	_check(_end(u) == "player-left" and a.connection.overlay_lines() == ["Gus left the game"], "A12 a member out of the room during the wait: player-left at once (got %s / %s)" % [_state(u), _end(u)])
+	_check(a.failure_reason == "session_failed: peer lost: g1", "A12 with the stack's words (got %s)" % a.failure_reason)
+	_free(u)
+	# On the web a host out of the roster is away, even mid-wait.
+	u = _make("g1", "web")
+	a = u["a"]
+	_start(u)
+	_at(u, 1000, _rows("lobby", "playing"))
+	_at(u, 2000)
+	(u["c"] as _Controller).segment_failed.emit("session_failed: peer lost: host")
+	_at(u, 2500, [_rows()[1]])
+	_check(_state(u) == CouchConnection.STATE_RECONNECTING and a.connection.reason == CouchConnection.REASON_HOST_AWAY, "A12 on the web a host out of the roster during the wait is away, as for any failure (got %s / %s)" % [_state(u), a.connection.reason if _state(u) != CouchConnection.STATE_ENDED else _end(u)])
+	_free(u)
+	# In the tree the connection polls its own clock after the adapter, so the
+	# adapter's settle can end a moment before the connection's gone.
+	u = _make("host")
+	a = u["a"]
+	_start(u)
+	a.poll(1000)
+	a.connection.poll(1001)
+	(u["l"] as _Lobby).set_rows(_rows("playing", "lobby"))
+	_at(u, 2000)
+	(u["c"] as _Controller).segment_failed.emit("session_failed: peer lost: g1")
+	_at(u, 4000)
+	_check(_end(u) == "player-left", "A12 the adapter's settle ending before its connection's still ends player-left (got %s / %s)" % [_state(u), _end(u)])
+	_at(u, 4001)
+	_check(_end(u) == "player-left" and a.connection.overlay_lines() == ["Gus left the game"], "A12 and the connection's gone a moment later changes nothing (got %s, %s)" % [_end(u), a.connection.overlay_lines()])
+	_free(u)
+
+
+func _case_a13_reload_is_not_a_leave() -> void:
+	var u := _make("host")
+	var a: CouchRollbackAdapter = u["a"]
+	_start(u)
+	# The guest reloads: away, back, then "lobby" until its game has loaded.
+	_at(u, 1000, _rows("playing", "disconnected"))
+	(u["k"] as _Link).peer_recovery_started.emit("g1", 2)
+	_at(u, 3000, _rows("playing", "playing"))
+	_at(u, 4000, _rows("playing", "lobby"))
+	_at(u, 15_999)
+	_check(_state(u) == CouchConnection.STATE_RECONNECTING and a.connection.get_player_state("g1") != CouchConnection.PLAYER_GONE, "A13 a reloading guest is not gone (got %s / %s)" % [_state(u), a.connection.get_player_state("g1")])
+	_at(u, 16_000)
+	(u["c"] as _Controller).segment_failed.emit("session_failed: peer lost: g1")
+	_check(_end(u) == CouchConnection.END_CONNECTION_LOST, "A13 the stack fails at 15 s: connection-lost at once, not a wait (got %s / %s)" % [_state(u), _end(u)])
+	_check(a.failure_reason == "session_failed: peer lost: g1", "A13 the stack's words (got %s)" % a.failure_reason)
+	# The guest never loads again: its reload settle runs out at 64 s.
+	_at(u, 64_000)
+	_check(a.connection.get_player_state("g1") == CouchConnection.PLAYER_GONE and _end(u) == CouchConnection.END_CONNECTION_LOST and a.left_player_name.is_empty(), "A13 a gone after the end changes nothing (got %s / %s / %s)" % [a.connection.get_player_state("g1"), _end(u), a.left_player_name])
+	_free(u)
+
+
+func _case_a14_spectator_leaves() -> void:
+	var spectator := {"user_id": "s1", "username": "Sia", "role": "guest", "status": "playing"}
+	var left := spectator.duplicate()
+	left["status"] = "lobby"
+	var u := _make("host")
+	var a: CouchRollbackAdapter = u["a"]
+	_start(u)
+	# Sia arrives after the first segment, so she is not in the match.
+	_at(u, 1000, _rows() + [spectator])
+	_at(u, 2000, _rows() + [left])
+	_at(u, 5000)
+	_check(a.connection.get_player_state("s1") == CouchConnection.PLAYER_GONE and _state(u) == CouchConnection.STATE_LIVE, "A14 a spectator who left the game is gone, and the match goes on (got %s / %s)" % [a.connection.get_player_state("s1"), _state(u)])
+	_at(u, 6000, _rows() + [spectator])
+	_at(u, 7000, _rows())
+	_check(_state(u) == CouchConnection.STATE_LIVE, "A14 a spectator who left the room ends nothing (got %s)" % _state(u))
+	_free(u)
+	# A spectator's leave settling when the stack fails is no reason to wait.
+	u = _make("host")
+	_start(u)
+	_at(u, 1000, _rows() + [spectator])
+	_at(u, 2000, _rows() + [left])
+	_at(u, 3000)
+	(u["c"] as _Controller).segment_failed.emit("session_failed: peer lost: g1")
+	_check(_end(u) == CouchConnection.END_CONNECTION_LOST, "A14 a failure while a spectator's leave settles: connection-lost at once (got %s / %s)" % [_state(u), _end(u)])
+	_free(u)
+
+
+func _case_a15_rebind() -> void:
 	var u := _make("g1")
 	var a: CouchRollbackAdapter = u["a"]
 	_start(u)
@@ -242,12 +444,43 @@ func _case_a10_rebind() -> void:
 	var c2 := _Controller.new()
 	var k2 := _Link.new()
 	a.bind(c2, k2, u["l"])
-	_check(a.connection != first and a.connection.state == CouchConnection.STATE_CONNECTING, "A10 a second bind starts a fresh connection")
-	_check(not is_instance_valid(first) and a.get_child_count() == 1, "A10 the old connection is freed (children: %d)" % a.get_child_count())
+	_check(a.connection != first and a.connection.state == CouchConnection.STATE_CONNECTING, "A15 a second bind starts a fresh connection")
+	_check(not is_instance_valid(first) and a.get_child_count() == 1, "A15 the old connection is freed (children: %d)" % a.get_child_count())
 	(u["k"] as _Link).peer_recovery_started.emit("host", 1)
-	_check(a.connection.state == CouchConnection.STATE_CONNECTING, "A10 the old link is no longer read")
+	_check(a.connection.state == CouchConnection.STATE_CONNECTING, "A15 the old link is no longer read")
 	c2.segment_started.emit(0, RefCounted.new())
-	_check(a.connection.state == CouchConnection.STATE_LIVE, "A10 the new controller is")
+	_check(a.connection.state == CouchConnection.STATE_LIVE, "A15 the new controller is")
+	_free(u)
+	# Rebind while a failure waits on g1's leave, onto another lobby.
+	var gil := {"user_id": "g2", "username": "Gil", "role": "guest", "status": "playing"}
+	u = _make("host")
+	a = u["a"]
+	(u["l"] as _Lobby).set_rows(_rows() + [gil])
+	_start(u)
+	_at(u, 1000, _rows("playing", "lobby") + [gil])
+	_at(u, 2000)
+	(u["c"] as _Controller).segment_failed.emit("session_failed: peer lost: g1")
+	_at(u, 2500)
+	# The new lobby: Gil is back in the room and hasn't loaded the game yet.
+	var gil_arriving := gil.duplicate()
+	gil_arriving["status"] = "lobby"
+	var l2 := _Lobby.new("host")
+	l2.am_host = true
+	l2.rows = [_rows()[0], gil_arriving]
+	var c3 := _Controller.new()
+	a.bind(c3, _Link.new(), l2)
+	_at(u, 2600)
+	c3.segment_started.emit(0, RefCounted.new())
+	_at(u, 2700)
+	_check(a.connection.state == CouchConnection.STATE_LIVE, "A15 the old wait is gone after a rebind (got %s / %s)" % [a.connection.state, a.connection.end_reason])
+	# Gus, a member of the old match only, joins and leaves the new room.
+	l2.set_rows([_rows()[0], gil_arriving, _rows()[1]])
+	_at(u, 2800)
+	l2.set_rows([_rows()[0], gil_arriving])
+	_check(a.connection.state == CouchConnection.STATE_LIVE, "A15 the old match's members are not the new one's (got %s / %s)" % [a.connection.state, a.connection.end_reason])
+	_at(u, 3000)
+	c3.segment_failed.emit("session_failed: peer lost: g2")
+	_check(a.connection.end_reason == CouchConnection.END_CONNECTION_LOST, "A15 an arriving row isn't settling a leave: the old binding's leave settles are gone (got %s / %s)" % [a.connection.state, a.connection.end_reason])
 	_free(u)
 
 
