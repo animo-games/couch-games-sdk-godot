@@ -421,6 +421,10 @@ func _end(end: String) -> void:
 	if _state == STATE_ENDED:
 		return
 	_end_reason = end
+	# The connection is over: a guest's unconfirmed state moves will never be
+	# sent (CouchSession.send_state). The rollback adapter has none.
+	if _session != null and _session.has_method("drop_unconfirmed_state"):
+		_session.drop_unconfirmed_state(end)
 	_enter(STATE_ENDED, end)
 
 

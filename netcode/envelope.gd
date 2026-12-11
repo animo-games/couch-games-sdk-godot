@@ -76,21 +76,36 @@ const KIND_INPUT := "input"
 const KIND_SNAPSHOT := "snapshot"
 const KIND_RESYNC_REQUEST := "resync-request"     # reserved, Phase 0 does not implement
 const KIND_RESYNC_RESPONSE := "resync-response"   # reserved, Phase 0 does not implement
+## A guest's state moves: keyed values where the latest wins. The body is
+## {"n": <the guest's move number>, "m": [[key, value], ...]}.
+const KIND_STATE := "state"
+## The host's confirmation of state envelopes, to their sender only. The body
+## is {"n": [<move number>, ...]}.
+const KIND_STATE_ACK := "state-ack"
 
 const KINDS := [
 	KIND_HELLO, KIND_INTENT, KIND_INPUT, KIND_SNAPSHOT,
 	KIND_RESYNC_REQUEST, KIND_RESYNC_RESPONSE,
+	KIND_STATE, KIND_STATE_ACK,
 ]
-const IMPLEMENTED_KINDS := [KIND_HELLO, KIND_INTENT, KIND_INPUT, KIND_SNAPSHOT]
+const IMPLEMENTED_KINDS := [
+	KIND_HELLO, KIND_INTENT, KIND_INPUT, KIND_SNAPSHOT, KIND_STATE, KIND_STATE_ACK,
+]
 
 ## Loss policy, per kind and explicit. A gap in one of these is ignorable because the
 ## next message of the same kind supersedes the lost one outright.
 const LATEST_WINS_KINDS := [KIND_INPUT, KIND_SNAPSHOT]
+## A gap in one of these is ignorable for a different reason: the sender keeps
+## every state move until it is confirmed and sends it again after a resync, so
+## a lost envelope is repaired without anyone being told. The host numbers its
+## confirmations with one counter for all guests, so each guest sees holes in
+## that kind by design.
+const REPLAYED_KINDS := [KIND_STATE, KIND_STATE_ACK]
 
 ## Only the authority may send these; only a participant may send those.
 ## `hello` is deliberately in neither -- it travels both ways.
-const AUTHORITY_KINDS := [KIND_SNAPSHOT, KIND_RESYNC_RESPONSE]
-const PARTICIPANT_KINDS := [KIND_INTENT, KIND_INPUT, KIND_RESYNC_REQUEST]
+const AUTHORITY_KINDS := [KIND_SNAPSHOT, KIND_RESYNC_RESPONSE, KIND_STATE_ACK]
+const PARTICIPANT_KINDS := [KIND_INTENT, KIND_INPUT, KIND_RESYNC_REQUEST, KIND_STATE]
 
 const KEY_VERSION := "v"
 const KEY_EPOCH := "epoch"
@@ -143,7 +158,7 @@ static func make(kind: String, epoch: int, seq: int, body: Dictionary) -> Dictio
 
 
 static func gap_is_ignorable(kind: String) -> bool:
-	return kind in LATEST_WINS_KINDS
+	return kind in LATEST_WINS_KINDS or kind in REPLAYED_KINDS
 
 
 static func is_authority_kind(kind: String) -> bool:

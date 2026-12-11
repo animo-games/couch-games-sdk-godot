@@ -133,6 +133,10 @@ signal player_joined(peer_id: String, slot: int)    # host side, multi-player mo
 signal player_left(peer_id: String, slot: int)      # host side, multi-player mode: a slotted guest left
 signal local_slot_changed(old_slot: int, new_slot: int)  # guest side: host moved my slot mid-session
 signal held_intents_dropped(count: int, reason: String)  # guest side: held intents that will never be sent
+signal state_received(key: String, value: Variant, sender_id: String)  # host side: a guest's state move, in the order sent
+signal state_confirmed(key: String)                      # guest side: the host has this state move
+signal state_replayed(key: String, value: Variant)       # guest side: unconfirmed after a new world, being sent again
+signal state_moves_dropped(count: int, reason: String)   # guest side: unconfirmed state moves that will never be sent
 
 const SLOT_HOST := 0
 const SLOT_GUEST := 1   # the first guest slot; multi mode uses 1..max_input_players
@@ -146,6 +150,25 @@ const STOP_LINK_RESET := "link-reset"           # the host asked for a fresh hel
 ## Transport gap reasons meaning the link was rebuilt or replaced, so messages
 ## may have been lost: the host resyncs that guest. Steam's "steam:*" gaps are
 ## treated the same way. Everything else is diagnostic.
+## State moves to an envelope. A replay of more is split, in order.
+const STATE_BATCH := 64
+## And bytes of moves to an envelope (var_to_bytes of each [key, value]), so a
+## replay of large values stays far under both frame caps in envelope.gd.
+const STATE_BATCH_BYTES := 65536
+## The largest single move send_state keeps, measured the same way.
+const STATE_MOVE_MAX_BYTES := 32768
+## How long state moves wait for the world after a (re)start before going
+## anyway. The star sends snapshots unreliably, and a game whose host only
+## answers a hello with one world would otherwise never send a move again
+## after that world was lost.
+const STATE_WORLD_WAIT_MS := 2000
+## The most moves a host accepts in one state envelope, or move numbers a
+## guest accepts in one confirmation.
+const STATE_RECEIVE_MAX := 256
+## Session stops that keep a guest's unconfirmed state moves: the host may only
+## be away (the web leaves an away host out of the roster), or the lobby is
+## coming back. Every other stop() drops them.
+const STATE_KEPT_STOPS := ["host-left", "roster-too-small", "lobby-unavailable"]
 const LINK_RESET_GAPS := ["peer-reconnected", "peer-rejoined", "link-rebuild"]
 
 var active: bool:
@@ -200,6 +223,11 @@ var held_intent_count: int:
 ## True once a CouchConnection (or a standard driver) reports this session's
 ## connection. A session started without one warns once per run, in a game
 ## (the CouchGames autoload is present), never in a headless fixture.
+## Guest: how many state moves are not confirmed yet.
+var unconfirmed_state_count: int:
+	get:
+		return _state_moves.size()
+
 var connection_bound: bool:
 	get:
 		return _connection_bound
@@ -241,6 +269,19 @@ var _held_intents: Array = []                       # guest: [{body, at_ms}], ol
 ## Guest: this session had a slot when its link was reset, so intents sent
 ## before the session is live again are held rather than refused.
 var _hold_ok: bool = false
+var _state_hold_limit: int = 4096
+## Guest: key -> {value, n}, in the order last set. `n` is the move number of
+## the envelope that last carried the value, 0 while it has not been sent.
+var _state_moves: Dictionary = {}
+## The guest's move number. It is also the envelope's seq, and unlike _out_seq
+## it is never reset: a confirmation names it, so it must not repeat while
+## this object lives.
+var _state_seq: int = 0
+var _state_unsent: bool = false        # some entry has n == 0
+var _state_armed: bool = false         # a guest that has held an input slot since the last drop
+var _state_resend_due: bool = false    # the session (re)started: wait for the world, then send all again
+var _state_host_id: String = ""        # whose game the kept moves are for
+var _state_due_at_ms: int = 0          # when _state_resend_due was last set
 var _drop_in: bool = false                          # CouchSessionPolicy.drop_in, multi mode only
 static var _warned_hand_wired: bool = false         # once per run, across sessions
 
@@ -253,6 +294,7 @@ func _init(roster: Object, transport: Object, policy: CouchSessionPolicy = null)
 	_max_input_players = maxi(1, policy.max_input_players)
 	_intent_hold_limit = maxi(0, policy.intent_hold_limit)
 	_intent_hold_ms = maxi(0, policy.intent_hold_ms)
+	_state_hold_limit = maxi(0, policy.state_hold_limit)
 	_drop_in = policy.drop_in and _max_input_players > 1
 	if not _implements_roster(roster):
 		push_error("CouchSession: roster does not satisfy the required duck contract")
@@ -345,6 +387,10 @@ func evaluate(now_ms: int) -> void:
 		stop("role-changed")
 
 	if i_am_host:
+		# A guest whose host went away keeps its state moves through that stop.
+		# If it is the host now, they were for a game that is over.
+		if _state_armed or not _state_moves.is_empty():
+			_drop_state_moves("role-changed")
 		_evaluate_as_host(players)
 	else:
 		_evaluate_as_guest(now_ms, players)
@@ -358,6 +404,14 @@ func poll(now_ms: int) -> void:
 		# had left the roster.
 		evaluate(now_ms)
 	_expire_held_intents()
+	if (
+		_state_resend_due and _active and not _is_host and not _baseline_pending
+		and now_ms - _state_due_at_ms >= STATE_WORLD_WAIT_MS
+	):
+		# The world that should have followed the (re)start never came. After a
+		# link reset the session itself sends nothing until one does, so this
+		# covers a first start and a restarted host.
+		_replay_state_moves()
 	if _engaged and _is_host and now_ms >= _next_hello_retry_ms and not _peer_handshakes.is_empty():
 		_next_hello_retry_ms = now_ms + HELLO_RETRY_MS
 		for peer_id in _peer_handshakes.keys():
@@ -390,6 +444,8 @@ func stop(reason: String) -> void:
 	_last_hello_state_request_ms.clear()
 	_warned_reserved_kind = false
 	_drop_held_intents(reason)
+	if not (reason in STATE_KEPT_STOPS):
+		_drop_state_moves(reason)
 	session_stopped.emit(reason)
 
 
@@ -408,6 +464,69 @@ func send_intent(body: Dictionary) -> bool:
 
 func send_input(body: Dictionary) -> bool:
 	return _send(CouchEnvelope.KIND_INPUT, body, false)
+
+
+## Guest: set something with a key (a tile, a letter, a cell) where the latest
+## value wins. The move is kept until the host confirms it (state_confirmed),
+## with no time limit, through a dropped link, a host that restarts and a host
+## that is away. It is sent now if the session is live. One the link refuses
+## goes out after the next world the guest accepts, and after the world that
+## follows a (re)start of the session every unconfirmed move is sent again
+## (state_replayed).
+##
+## Returns true when the move is kept. False: this is the host (a host applies
+## its own moves), the guest has no input slot or has not joined a session yet,
+## the set is full (CouchSessionPolicy.state_hold_limit), the limit is 0, or
+## the move is larger than STATE_MOVE_MAX_BYTES.
+##
+## A new value for a key replaces the kept one and moves the key to the end of
+## the order. The value is copied. Use send_intent for something that happens
+## once (fire, buy): sending it twice would not be harmless.
+func send_state(key: String, value: Variant) -> bool:
+	if _is_host or not _state_armed:
+		return false
+	var kept: Variant = _copy_value(value)
+	var size := var_to_bytes([key, kept]).size()
+	if size > STATE_MOVE_MAX_BYTES:
+		return false
+	if _state_moves.has(key):
+		_state_moves.erase(key)
+	elif _state_moves.size() >= _state_hold_limit:
+		return false
+	_state_moves[key] = {"value": kept, "n": 0, "size": size}
+	_state_unsent = true
+	_flush_state_moves()
+	return true
+
+
+## Guest: forget an unconfirmed state move, because another member's move
+## landed on that key or the game took it back. Reports no drop. Returns
+## whether the key was held.
+func cancel_state(key: String) -> bool:
+	return _state_moves.erase(key)
+
+
+## Guest: forget every unconfirmed state move, because the game reset what
+## they were for (a new board). Reports no drop.
+func cancel_all_state() -> void:
+	_state_moves.clear()
+	_state_unsent = false
+
+
+## Guest: a copy of the unconfirmed state moves, key -> value, in order. For a
+## game that redraws them over each world it receives.
+func unconfirmed_state() -> Dictionary:
+	var out := {}
+	for key in _state_moves.keys():
+		out[key] = _copy_value(_state_moves[key]["value"])
+	return out
+
+
+## Drop every unconfirmed state move and report it (state_moves_dropped). The
+## connection calls this when it ends; a game that tears a match down itself
+## may too. Nothing more is kept until the guest joins a session again.
+func drop_unconfirmed_state(reason: String) -> void:
+	_drop_state_moves(reason)
 
 
 func broadcast_snapshot(body: Dictionary) -> bool:
@@ -569,6 +688,9 @@ func _evaluate_as_guest(now_ms: int, _players: Array) -> void:
 	if _engaged:
 		return
 
+	# Kept state moves were made in another host's game.
+	if not _state_host_id.is_empty() and host_id != _state_host_id:
+		_drop_state_moves("host-changed")
 	_host_id = host_id
 	_epoch = CouchEnvelope.UNKNOWN_EPOCH
 	_out_seq.clear()
@@ -700,8 +822,16 @@ func _on_hello_at_guest(body: Dictionary) -> void:
 		local_slot_changed.emit(old_slot, new_slot)
 	if new_slot < SLOT_GUEST:
 		_drop_held_intents("slot-lost")
+		_drop_state_moves("slot-lost")
+	else:
+		_state_armed = true
+		_state_host_id = _host_id
 	if not _active:
 		_active = true
+		# Every (re)start is followed by the host's whole world. State moves
+		# wait for it, then all go again.
+		_state_resend_due = true
+		_state_due_at_ms = _now_ms
 		_warn_if_hand_wired()
 		session_started.emit(_epoch, false, _local_slot, _host_id, _peer_name)
 
@@ -715,7 +845,7 @@ func _on_envelope_received(envelope: Dictionary, sender_id: String) -> void:
 	var kind := str(envelope.get(CouchEnvelope.KEY_KIND, ""))
 	if not _is_host and _baseline_pending and not _active and kind != CouchEnvelope.KIND_HELLO:
 		return
-	if _is_host and _peer_handshakes.has(sender_id) and kind in [CouchEnvelope.KIND_INTENT, CouchEnvelope.KIND_INPUT]:
+	if _is_host and _peer_handshakes.has(sender_id) and kind in [CouchEnvelope.KIND_INTENT, CouchEnvelope.KIND_INPUT, CouchEnvelope.KIND_STATE]:
 		_reject(sender_id, "handshake-required")
 		return
 
@@ -731,7 +861,7 @@ func _on_envelope_received(envelope: Dictionary, sender_id: String) -> void:
 
 	if _is_host:
 		match kind:
-			CouchEnvelope.KIND_HELLO, CouchEnvelope.KIND_INTENT, CouchEnvelope.KIND_INPUT:
+			CouchEnvelope.KIND_HELLO, CouchEnvelope.KIND_INTENT, CouchEnvelope.KIND_INPUT, CouchEnvelope.KIND_STATE:
 				if _max_input_players > 1:
 					# The slots map is the authority. A hello is welcome from any
 					# member (a spectator needs its map); intent/input only from
@@ -746,18 +876,27 @@ func _on_envelope_received(envelope: Dictionary, sender_id: String) -> void:
 				elif sender_id != _authorized_peer_id:
 					_reject(sender_id, "unauthorized-sender")
 					return
-			CouchEnvelope.KIND_SNAPSHOT:
+			CouchEnvelope.KIND_SNAPSHOT, CouchEnvelope.KIND_STATE_ACK:
 				_reject(sender_id, "authority-kind-from-peer")
 				return
 	else:
 		match kind:
-			CouchEnvelope.KIND_SNAPSHOT, CouchEnvelope.KIND_HELLO:
+			CouchEnvelope.KIND_SNAPSHOT, CouchEnvelope.KIND_HELLO, CouchEnvelope.KIND_STATE_ACK:
 				if sender_id != _host_id:
 					_reject(sender_id, "unauthorized-sender")
 					return
-			CouchEnvelope.KIND_INTENT, CouchEnvelope.KIND_INPUT:
+			CouchEnvelope.KIND_INTENT, CouchEnvelope.KIND_INPUT, CouchEnvelope.KIND_STATE:
 				_reject(sender_id, "participant-kind-at-peer")
 				return
+
+	# Session-owned body shapes for state moves and their confirmations.
+	# Checked before the tracker for the reason the hello body is: observe()
+	# records this frame's seq, and a frame that is then not applied would
+	# make the sender's next good one look like a duplicate.
+	if kind == CouchEnvelope.KIND_STATE or kind == CouchEnvelope.KIND_STATE_ACK:
+		if not _state_body_is_valid(kind, envelope.get(CouchEnvelope.KEY_BODY, {})):
+			_reject(sender_id, "malformed-state-body")
+			return
 
 	# Foreign-epoch guard for `hello` at a host. The host is the sole epoch
 	# authority and never adopts (D3). UNKNOWN_EPOCH is the one carve-out -- a
@@ -872,6 +1011,16 @@ func _dispatch(kind: String, envelope: Dictionary, sender_id: String) -> void:
 			_baseline_pending = false
 			snapshot_received.emit(body)
 			_flush_held_intents()
+			_replay_state_moves()
+		CouchEnvelope.KIND_STATE:
+			for pair in body["m"]:
+				if not _active:
+					break   # a handler stopped the session
+				state_received.emit(str(pair[0]), pair[1], sender_id)
+			_confirm_state(sender_id, int(body["n"]))
+		CouchEnvelope.KIND_STATE_ACK:
+			for raw in body["n"]:
+				_on_state_confirmed(int(raw))
 
 
 ## Guest-only. Ends the current session WITHOUT disengaging, so the very next
@@ -1038,6 +1187,152 @@ func _drop_held_intents(reason: String) -> void:
 	var count := _held_intents.size()
 	_held_intents.clear()
 	held_intents_dropped.emit(count, reason)
+
+
+# --- State moves -----------------------------------------------------------------
+
+
+## A guest may put state moves on the wire: live with a slot, and past the
+## world that follows the last (re)start.
+func _state_live() -> bool:
+	return (
+		_active and not _is_host and not _baseline_pending
+		and not _state_resend_due and _local_slot >= SLOT_GUEST
+	)
+
+
+## Guest: send every state move not sent yet, in order, STATE_BATCH to an
+## envelope and STATE_BATCH_BYTES of moves. Stops at the first refusal; the
+## next world tries again. Not retried on a timer, for the reason held intents
+## are not: a refusal nearly always means the link is down, the host will ask
+## for a new hello when it is back, and anything sent before that hello is
+## refused. The size limits keep a batch from being refused for its size.
+func _flush_state_moves() -> void:
+	if not _state_unsent or not _state_live():
+		return
+	var keys: Array = []
+	var bytes := 0
+	for key in _state_moves.keys():
+		if int(_state_moves[key]["n"]) != 0:
+			continue
+		var size := int(_state_moves[key]["size"])
+		if not keys.is_empty() and (keys.size() == STATE_BATCH or bytes + size > STATE_BATCH_BYTES):
+			if not _send_state_batch(keys):
+				return
+			keys = []
+			bytes = 0
+		keys.append(key)
+		bytes += size
+	if not keys.is_empty() and not _send_state_batch(keys):
+		return
+	_state_unsent = false
+
+
+## Guest: one state envelope. The move number is spent only if the transport
+## takes the frame.
+func _send_state_batch(keys: Array) -> bool:
+	var pairs: Array = []
+	for key in keys:
+		pairs.append([key, _state_moves[key]["value"]])
+	var n := _state_seq + 1
+	# The entries carry the number before the send, so a transport that
+	# delivered the confirmation inside the call would still find them.
+	for key in keys:
+		_state_moves[key]["n"] = n
+	var envelope := CouchEnvelope.make(CouchEnvelope.KIND_STATE, _epoch, n, {"n": n, "m": pairs})
+	if not _transport.send_to_authority(envelope):
+		for key in keys:
+			if _state_moves.has(key) and int(_state_moves[key]["n"]) == n:
+				_state_moves[key]["n"] = 0
+		return false
+	_state_seq = n
+	return true
+
+
+## Guest: the world that follows a (re)start has just replaced the game's
+## copy (or STATE_WORLD_WAIT_MS passed without one). Tell the game which of its moves are not confirmed, and send them all
+## again. A snapshot that reaches a guest still waiting to join (a new epoch's
+## first frame) is not that world: the one after its hello is.
+func _replay_state_moves() -> void:
+	if _is_host or not _active:
+		return
+	if not _state_resend_due:
+		_flush_state_moves()   # an ordinary world: only what the link refused
+		return
+	# _state_resend_due stays set while the game is told, so a send_state from
+	# a handler waits for the flush below instead of overtaking the replay.
+	var keys: Array = _state_moves.keys()
+	for key in keys:
+		_state_moves[key]["n"] = 0
+	for key in keys:
+		if _state_moves.has(key):
+			state_replayed.emit(key, _copy_value(_state_moves[key]["value"]))
+	_state_resend_due = false
+	_state_unsent = not _state_moves.is_empty()
+	_flush_state_moves()
+
+
+## Host: confirm one state envelope to its sender. A confirmation the link
+## refuses is not retried: the guest sends the move again after its resync.
+func _confirm_state(peer_id: String, n: int) -> void:
+	if not _active or not _is_host:
+		return
+	_out_seq[CouchEnvelope.KIND_STATE_ACK] = int(_out_seq.get(CouchEnvelope.KIND_STATE_ACK, 0)) + 1
+	_transport.send_to_peer(peer_id, CouchEnvelope.make(
+		CouchEnvelope.KIND_STATE_ACK, _epoch, _out_seq[CouchEnvelope.KIND_STATE_ACK], {"n": [n]}
+	))
+
+
+## Guest: the host has envelope `n`. Drop the entries it still speaks for; a
+## key set again since carries a later number and stays.
+func _on_state_confirmed(n: int) -> void:
+	for key in _state_moves.keys():
+		if _state_moves.has(key) and int(_state_moves[key]["n"]) == n:
+			_state_moves.erase(key)
+			state_confirmed.emit(key)
+
+
+func _drop_state_moves(reason: String) -> void:
+	_state_armed = false
+	_state_host_id = ""
+	_state_unsent = false
+	if _state_moves.is_empty():
+		return
+	var count := _state_moves.size()
+	_state_moves.clear()
+	state_moves_dropped.emit(count, reason)
+
+
+## state: {"n": move number >= 1, "m": 1..STATE_RECEIVE_MAX pairs of [String
+## key, value]}. state-ack: {"n": up to STATE_RECEIVE_MAX move numbers >= 1}.
+static func _state_body_is_valid(kind: String, body: Variant) -> bool:
+	if not (body is Dictionary):
+		return false
+	var n: Variant = (body as Dictionary).get("n")
+	if kind == CouchEnvelope.KIND_STATE_ACK:
+		if not (n is Array) or (n as Array).size() > STATE_RECEIVE_MAX:
+			return false
+		for raw in n:
+			if not (raw is int or raw is float) or int(raw) < 1:
+				return false
+		return true
+	if not (n is int or n is float) or int(n) < 1:
+		return false
+	var moves: Variant = (body as Dictionary).get("m")
+	if not (moves is Array) or (moves as Array).is_empty() or (moves as Array).size() > STATE_RECEIVE_MAX:
+		return false
+	for pair in moves:
+		if not (pair is Array) or (pair as Array).size() != 2:
+			return false
+		if not (pair[0] is String or pair[0] is StringName):
+			return false
+	return true
+
+
+static func _copy_value(value: Variant) -> Variant:
+	if value is Dictionary or value is Array:
+		return value.duplicate(true)
+	return value
 
 
 # --- Duck-typed roster field access ----------------------------------------------

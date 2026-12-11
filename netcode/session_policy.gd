@@ -22,6 +22,11 @@ var intent_hold_ms: int = 3000
 ## How many intents a guest holds at most. A full hold refuses the next intent
 ## (send_intent returns false). 0 also turns holding off.
 var intent_hold_limit: int = 256
+## How many unconfirmed state moves (CouchSession.send_state) a guest keeps at
+## most, one per key. A full set refuses a new key and still takes a new value
+## for a key it holds. There is no time limit: a state move is kept until the
+## host confirms it. 0 turns state moves off (send_state returns false).
+var state_hold_limit: int = 4096
 ## Drop-in, drop-out: the game turned on both "Handles a guest leaving" and
 ## "Takes mid-game arrivals" in the developer portal (docs/connections.md). With
 ## max_input_players > 1, a host whose last guest leaves keeps its session up
