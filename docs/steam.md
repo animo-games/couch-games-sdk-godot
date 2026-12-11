@@ -351,7 +351,7 @@ artifacts. Required checks never become optional because a dependency is absent.
 
 The authoritative `couch-netcode-fixtures` repository requires authentication.
 For credential-free CI, `tests/steam/corpus.zip` is a small immutable **test-only
-snapshot** of commit `bd0ccee615850d98122833c030611aff4d59e175`, with both archive
+snapshot** of the commit pinned in `dependency-lock.json`, with both archive
 and extracted content checksums. It is not a second editable fixture corpus.
 Refresh it only with `snapshot_fixtures.py` against the exact clean checkout and
 explicitly updated lock; never alter its cases in the SDK. Packaging stages

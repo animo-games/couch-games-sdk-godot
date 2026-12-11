@@ -13,6 +13,27 @@ platform's SDK connection contract (`docs/sdk-connection-contract.md` in the
 private platform repo, decision 0095). This SDK is its reference: a change to
 the connection behaviour here changes the contract in the same step.
 
+The contract also has a machine-readable side, `connection/manifest.json` in
+`couch-netcode-fixtures`: its version, the states, end reasons, timings, limits
+and words, and every rule with the gate cases that check it. Every SDK keeps a
+`connection-conformance.json` at its root that says, rule by rule, what it
+builds and what it doesn't yet ("today" notes), and CI checks that table
+against the manifest pinned in `tests/steam/dependency-lock.json`:
+
+```sh
+python3 scripts/check_connection_conformance.py
+```
+
+It fails when a rule is missing from the table, a claimed gate case isn't
+printed by its gate, or a constant or word here differs from the manifest. A
+change to connection behaviour therefore changes the contract, the manifest
+(bumping `contractVersion`) and this SDK together: merge the change into the
+fixtures repo with a merge commit, set that commit and its content digest in
+`tests/steam/dependency-lock.json`, refresh the snapshot with
+`tests/steam/snapshot_fixtures.py <fixtures checkout>`, then update the table. A
+rule this SDK doesn't meet yet stays `partial` or `not-built` with a "today"
+note.
+
 ## What players see on Couch
 
 The platform owns the running game (platform decision 0078):
