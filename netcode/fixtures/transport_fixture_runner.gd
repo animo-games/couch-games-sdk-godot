@@ -39,7 +39,10 @@
 ##     a second one fires, its epoch must differ from the previous one. This
 ##     is what actually proves restart-after-a-stop-mints-a-different-epoch's
 ##     claim (epoch A != epoch B), which the JSON itself cannot express since
-##     the schema has no cross-step value-capture syntax.
+##     the schema has no cross-step value-capture syntax. One exception: a
+##     guest that stops for a link reset (SAME_EPOCH_RESTARTS) starts again on
+##     the host's unchanged epoch, so the session-started after such a stop is
+##     not compared.
 ##   - For every step EXCEPT recv/recv-frame -- the only actions through which
 ##     a guest can adopt a new epoch from an accepted envelope, see
 ##     couch_session.gd's _on_envelope_received comment ("a guest can learn a
@@ -88,6 +91,10 @@ const SIGNAL_FIELDS := {
 	"sequence-gap": ["kind", "from", "missing"],
 	"transport-gap": ["peerId", "reason"],
 	"rejected": ["reason", "from"],
+	"state-received": ["key", "value", "from"],
+	"state-confirmed": ["key"],
+	"state-replayed": ["key", "value"],
+	"state-moves-dropped": ["count", "reason"],
 }
 
 ## Per-action key allowlist. A step carrying anything not listed for its action
@@ -106,10 +113,12 @@ const ACTION_KEYS := {
 	"send-intent": ["body", "expectResult", "expectSends"],
 	"send-input": ["body", "expectResult", "expectSends"],
 	"send-snapshot": ["body", "expectResult", "expectSends"],
+	"send-state": ["key", "value", "expectResult", "expectSends", "expectSignals"],
+	"cancel-state": ["key", "expectResult", "expectSends", "expectSignals"],
 	"assert":
 	[
 		"active", "epoch", "epochIsNot", "isHost", "localSlot", "authorizedPeer", "hostId",
-		"gapCount", "rejectedCount",
+		"gapCount", "rejectedCount", "unconfirmedStateCount",
 	],
 }
 
@@ -126,6 +135,13 @@ const OTHER_EPOCH_FALLBACK := 2
 const ONE_HOUR_MS := 3600000
 
 const SKIP_MARKER := "@runner-skip"
+
+## Stops after which a guest starts again on the host's UNCHANGED epoch: the
+## host asked for a new hello after a link reset, or the guest's own Steam link
+## broke. No epoch is minted, so the "a restart mints a different epoch" rule
+## in this file's header does not apply to the session-started that follows.
+const SAME_EPOCH_RESTARTS := ["link-reset", "steam-link-gap"]
+const SAME_EPOCH_MARKER := -1
 
 var results: Array = []
 
@@ -486,6 +502,9 @@ func _connect_signals(
 	)
 	session.session_stopped.connect(func(reason):
 		step_signals.append({"signal": "session-stopped", "reason": reason})
+		if reason in SAME_EPOCH_RESTARTS:
+			# The session that follows keeps the host's epoch by design.
+			session_started_epochs.append(SAME_EPOCH_MARKER)
 	)
 	session.hello_received.connect(func(sender_id):
 		step_signals.append({"signal": "hello-received", "from": sender_id})
@@ -509,6 +528,20 @@ func _connect_signals(
 	)
 	session.rejected.connect(func(reason, sender_id):
 		step_signals.append({"signal": "rejected", "reason": reason, "from": sender_id})
+	)
+	session.state_received.connect(func(key, value, sender_id):
+		step_signals.append(
+			{"signal": "state-received", "key": key, "value": value, "from": sender_id}
+		)
+	)
+	session.state_confirmed.connect(func(key):
+		step_signals.append({"signal": "state-confirmed", "key": key})
+	)
+	session.state_replayed.connect(func(key, value):
+		step_signals.append({"signal": "state-replayed", "key": key, "value": value})
+	)
+	session.state_moves_dropped.connect(func(count, reason):
+		step_signals.append({"signal": "state-moves-dropped", "count": count, "reason": reason})
 	)
 
 
@@ -588,6 +621,16 @@ func _drive(
 			var sent := session.broadcast_snapshot(body)
 			if step.has("expectResult") and sent != bool(step["expectResult"]):
 				return "expectResult expected %s, got %s" % [bool(step["expectResult"]), sent]
+			return ""
+		"send-state":
+			var sent := session.send_state(str(step.get("key", "")), step.get("value"))
+			if step.has("expectResult") and sent != bool(step["expectResult"]):
+				return "expectResult expected %s, got %s" % [bool(step["expectResult"]), sent]
+			return ""
+		"cancel-state":
+			var cancelled := session.cancel_state(str(step.get("key", "")))
+			if step.has("expectResult") and cancelled != bool(step["expectResult"]):
+				return "expectResult expected %s, got %s" % [bool(step["expectResult"]), cancelled]
 			return ""
 		"assert":
 			return _check_assert(step, session)
@@ -762,9 +805,15 @@ func _compare_signals(step: Dictionary, signals: Array, session: CouchSession) -
 		for field in SIGNAL_FIELDS.get(name, []):
 			if not exp.has(field):
 				continue
-			if field == "body":
-				if not _deep_equal(exp["body"], act.get("body")):
-					return "signal[%d].body expected %s, got %s" % [i, exp["body"], act.get("body")]
+			if field == "body" or field == "value":
+				if not _deep_equal(exp[field], act.get(field)):
+					return (
+						"signal[%d].%s expected %s, got %s" % [i, field, exp[field], act.get(field)]
+					)
+			elif field == "key":
+				# A game's key is compared exactly: "$any" is a legal key.
+				if not (exp[field] is String) or exp[field] != act.get(field):
+					return "signal[%d].key expected %s, got %s" % [i, exp[field], act.get(field)]
 			elif not _values_match(exp[field], act.get(field), session):
 				return (
 					"signal[%d].%s expected %s, got %s" % [i, field, exp[field], act.get(field)]
@@ -802,6 +851,14 @@ func _check_assert(step: Dictionary, session: CouchSession) -> String:
 	if step.has("rejectedCount") and session.rejected_count != int(step["rejectedCount"]):
 		return (
 			"rejectedCount expected %d, got %d" % [int(step["rejectedCount"]), session.rejected_count]
+		)
+	if (
+		step.has("unconfirmedStateCount")
+		and session.unconfirmed_state_count != int(step["unconfirmedStateCount"])
+	):
+		return (
+			"unconfirmedStateCount expected %d, got %d"
+			% [int(step["unconfirmedStateCount"]), session.unconfirmed_state_count]
 		)
 	return ""
 
@@ -949,6 +1006,16 @@ func _validate_step_schema(step: Dictionary, step_index: int, action: String) ->
 				return "%s: body must be an object" % context
 			if step.has("expectResult") and not step["expectResult"] is bool:
 				return "%s: expectResult must be a bool" % context
+		"send-state", "cancel-state":
+			if not step.has("key") or not step["key"] is String:
+				return "%s: action requires string field 'key'" % context
+			if action == "send-state" and not step.has("value"):
+				return "%s: action requires field 'value'" % context
+			if step.has("expectResult") and not step["expectResult"] is bool:
+				return "%s: expectResult must be a bool" % context
+
+	if step.has("unconfirmedStateCount") and not _is_number(step["unconfirmedStateCount"]):
+		return "%s: unconfirmedStateCount must be a number" % context
 
 	if step.has("expectAccepted") and not step["expectAccepted"] is bool:
 		return "%s: expectAccepted must be a bool" % context
