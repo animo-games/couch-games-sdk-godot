@@ -47,7 +47,10 @@
 ## arrival, and a host whose row reads off the game is left to the platform.
 ## Q5 the two-member room: legacy stops "authorized-peer-left", multi stops
 ## "roster-too-small", drop-in keeps the host's session; a leaver still in the
-## room gets no more reconnect hellos.
+## room gets no more reconnect hellos. Q6 a roster whose rows carry no `role`
+## (the roster contract only promises get_host()): the session still knows the
+## host's row, so a guest doesn't stop "host-left" when the host's row reads
+## "lobby", and a guest's row still settles at the host.
 ##
 ## HARNESS. Entirely synchronous: no WebRTC, no await, no real clock. Each
 ## participant (`_Side`) is a CouchScriptedRoster + CouchScriptedTransport + a
@@ -121,9 +124,9 @@ class _Side extends RefCounted:
 	var rejects: Array = []       # {reason, sender}
 	var hellos: Array = []        # sender ids (host hello_received)
 
-	func _init(p_id: String, players: Array, policy_n: int, drop_in: bool = false) -> void:
+	func _init(p_id: String, players: Array, policy_n: int, drop_in: bool = false, roleless: bool = false) -> void:
 		id = p_id
-		roster = CouchScriptedRoster.new(p_id, players)
+		roster = _RolelessRoster.new(p_id, players) if roleless else CouchScriptedRoster.new(p_id, players)
 		transport = CouchScriptedTransport.new()
 		if policy_n <= 0:
 			session = CouchSession.new(roster, transport)   # legacy: two args, no policy
@@ -179,6 +182,33 @@ class _Side extends RefCounted:
 		return n
 
 
+## A roster that keeps who is host to itself: its rows carry no `role`, and
+## only get_host() / get_guests() / is_host() say who is who.
+class _RolelessRoster extends CouchScriptedRoster:
+	func get_players() -> Array:
+		return super.get_players().map(func(row): return _strip(row))
+
+	func get_me() -> Variant:
+		return _strip(super.get_me())
+
+	func get_host() -> Variant:
+		return _strip(super.get_host())
+
+	func get_guests() -> Array:
+		return super.get_guests().map(func(row): return _strip(row))
+
+	func is_host() -> bool:
+		var me: Variant = _find(_local_user_id)
+		return me != null and (me as Dictionary).get("role", "") == "host"
+
+	static func _strip(row: Variant) -> Variant:
+		if row == null:
+			return null
+		var out: Dictionary = (row as Dictionary).duplicate()
+		out.erase("role")
+		return out
+
+
 ## The star: sides keyed by id, the host first. `wire` logs every routed
 ## envelope so a case can assert on what the host actually broadcast.
 class _Net extends RefCounted:
@@ -186,6 +216,7 @@ class _Net extends RefCounted:
 	var host_id: String = ""
 	var policy_n: int
 	var drop_in: bool = false     # CouchSessionPolicy.drop_in for every side built after it is set
+	var roleless: bool = false    # every side built after it is set reads rows with no `role`
 	var now: int = 1000
 	var wire: Array = []          # {from, to, env}
 	var players: Array = []       # the roster every side currently sees
@@ -209,10 +240,10 @@ class _Net extends RefCounted:
 		for player in players:
 			if player["role"] == "host":
 				host_id = player["userId"]
-				sides[host_id] = _Side.new(host_id, players, policy_n, drop_in)
+				sides[host_id] = _Side.new(host_id, players, policy_n, drop_in, roleless)
 		for player in players:
 			if player["role"] != "host":
-				sides[player["userId"]] = _Side.new(player["userId"], players, policy_n, drop_in)
+				sides[player["userId"]] = _Side.new(player["userId"], players, policy_n, drop_in, roleless)
 		_evaluate_all()
 		pump("boot")
 
@@ -224,10 +255,10 @@ class _Net extends RefCounted:
 		for player in players:
 			if player["role"] == "host":
 				host_id = player["userId"]
-				sides[host_id] = _Side.new(host_id, players, policy_n, drop_in)
+				sides[host_id] = _Side.new(host_id, players, policy_n, drop_in, roleless)
 		for player in players:
 			if player["role"] != "host":
-				sides[player["userId"]] = _Side.new(player["userId"], players, policy_n, drop_in)
+				sides[player["userId"]] = _Side.new(player["userId"], players, policy_n, drop_in, roleless)
 		for id in sides.keys():
 			if id != host_id:
 				(sides[id] as _Side).session.evaluate(now)
@@ -352,6 +383,7 @@ func _run() -> void:
 	_case_q3()
 	_case_q4()
 	_case_q5()
+	_case_q6()
 
 	print("")
 	if failures > 0:
@@ -1065,3 +1097,25 @@ func _case_q5() -> void:
 		if w["from"] == "h" and w["to"] == "peer:g1":
 			to_g1 += 1
 	_check(to_g1 == 0, "Q5: no reconnect hellos to a guest who left the game (got %d)" % to_g1)
+
+
+func _case_q6() -> void:
+	print("Q6: rows with no role; the session finds the host with get_host()")
+	var h := _ps("h", "host", 0, "playing")
+	var net := _net(0)
+	net.roleless = true
+	net.boot([h, _ps("g1", "guest", 1, "playing")])
+	net.advance(1000)
+	var g1 := net.side("g1")
+	var rows: Array = g1.roster.get_players()
+	_check(not (rows[0] as Dictionary).has("role") and g1.roster.get_host() != null, "Q6: setup: the rows carry no role, get_host() still answers")
+	_check(g1.session.active and net.host().session.authorized_peer_id == "g1", "Q6: setup: the session runs, g1 pinned")
+	net.set_roster([_ps("h", "host", 0, "lobby"), _ps("g1", "guest", 1, "playing")])
+	net.advance(CouchLeftGame.SETTLE_MS + 1000)
+	_check(g1.stopped.is_empty() and g1.session.active, "Q6: a guest's session doesn't stop when the host's row reads lobby (got %s)" % [g1.stopped])
+	# The guest's own row still settles at the host.
+	var host := net.host()
+	var mark := host.events.size()
+	net.set_roster([_ps("h", "host", 0, "playing"), _ps("g1", "guest", 1, "lobby")])
+	net.advance(CouchLeftGame.SETTLE_MS)
+	_check(_slice(host.events, mark) == ["stopped:authorized-peer-left"], "Q6: a guest who left the game still settles at the host (got %s)" % [_slice(host.events, mark)])

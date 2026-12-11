@@ -24,6 +24,9 @@
 ##   D9  stop() releases everything, ends the connection "left", and a second
 ##       start() works.
 ##   D10 Steam keeps its lobby wire under PREFER_ROUTED.
+##   D11 the connection's clock reads the driver's time from bind: a guest
+##       away at start, or leaving the game before the next poll, gets the
+##       full quiet stretch or settle, not one measured from 0.
 ##
 ## Exit codes: 0 = every check passed, 1 = at least one failed.
 extends SceneTree
@@ -48,6 +51,7 @@ func _run() -> void:
 	await _case_d8_forwarded()
 	await _case_d9_stop()
 	await _case_d10_steam()
+	await _case_d11_clock_at_bind()
 	if _failures == 0:
 		print("COUCH_LOBBY_DRIVER_OK: %d check(s)" % _checks)
 	else:
@@ -384,6 +388,38 @@ func _case_d10_steam() -> void:
 	var picked: Dictionary = await CouchSessionTransport.pick(lobby, null, CouchSessionTransport.PREFER_ROUTED)
 	_check(picked.kind == CouchSessionTransport.KIND_LOBBY and picked.transport is CouchLobbyTransport, "D10 Steam keeps its lobby wire under PREFER_ROUTED (got %s)" % picked.kind)
 	picked.transport.close()
+
+
+# --- D11 ---------------------------------------------------------------------
+
+func _case_d11_clock_at_bind() -> void:
+	# Well past 0, so a timer started from 0 would already have run out.
+	var w := _world(["host", "ga"])
+	w["now"] = 50_000
+	var hub: _Hub = w["hub"]
+	hub.set_status("ga", "disconnected")
+	await _driver(w, "host")
+	var connection := _net(w, "host").connection
+	_tick(w, 1)
+	_check(connection.get_player_state("ga") == CouchConnection.PLAYER_CONNECTED, "D11 a guest away when the driver starts isn't away at its first poll (got %s)" % connection.get_player_state("ga"))
+	_tick(w, 18)
+	_check(connection.get_player_state("ga") == CouchConnection.PLAYER_CONNECTED, "D11 nor inside the 10 s quiet stretch")
+	_tick(w, 2)
+	_check(connection.get_player_state("ga") == CouchConnection.PLAYER_AWAY, "D11 the guest is away once the quiet stretch from start has run (got %s)" % connection.get_player_state("ga"))
+	_free(w)
+	# A guest leaves the game before the driver's first poll after start().
+	w = _world(["host", "ga"])
+	w["now"] = 50_000
+	await _driver(w, "host")
+	connection = _net(w, "host").connection
+	(w["hub"] as _Hub).set_status("ga", "lobby")
+	_tick(w, 1)
+	_check(connection.get_player_state("ga") == CouchConnection.PLAYER_CONNECTED, "D11 a guest who leaves the game before the first poll isn't gone at once (got %s)" % connection.get_player_state("ga"))
+	_tick(w, 4)
+	_check(connection.get_player_state("ga") == CouchConnection.PLAYER_CONNECTED, "D11 nor inside the 3 s settle")
+	_tick(w, 1)
+	_check(connection.get_player_state("ga") == CouchConnection.PLAYER_GONE, "D11 the guest is gone once the settle from its lobby read has run (got %s)" % connection.get_player_state("ga"))
+	_free(w)
 
 
 func _policy(slots: int) -> CouchSessionPolicy:
