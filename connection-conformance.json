@@ -1,5 +1,5 @@
 {
-  "contractVersion": 2,
+  "contractVersion": 3,
   "sdk": "couch-games-sdk-godot",
   "role": "reference",
   "gates": {
@@ -182,7 +182,8 @@
     "3.4b": {
       "status": "built",
       "tests": [
-        "G20.C3"
+        "G20.C3",
+        "G20.C9"
       ],
       "note": "The too-small roster ending connection-lost off the web is built but not gated yet."
     },
@@ -194,11 +195,12 @@
         "G20.H3",
         "G20.H4",
         "G20.H5",
+        "G20.C9",
         "G22.D12",
         "G23.A11",
         "G23.A16"
       ],
-      "note": "Read from rosters. On Steam the backend leaves a lobby whose original owner is gone before any roster names the new owner, so a Steam match ends with the lobby (left) rather than host-left."
+      "note": "Read from rosters. On Steam the backend leaves a lobby whose original owner is gone without waiting for a roster naming the new owner; its lobby state host-left ends the connection host-left (G20.C9, Steam contract suite)."
     },
     "3.5": {
       "status": "partial",

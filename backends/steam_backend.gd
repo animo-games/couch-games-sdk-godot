@@ -326,15 +326,30 @@ func _fail_membership(code: String, message: String) -> void:
 		_finish_operation(false, code, message)
 	else:
 		_generation += 1
-		_set_state("leaving")
+		var generation := _generation
+		# Never "leaving": that is the local player's own leave, which a
+		# connection ends "left". A lobby whose original authority is gone
+		# says so first, so a connection ends host-left (contract rule 3.4).
+		# Any other loss stays "joined" while membership clears: lobby_id is
+		# cleared before the empty roster goes out, so nothing can be sent,
+		# and only idle/failed may enter a new lobby. A listener may leave
+		# meanwhile (for example a game's session_stopped("host-left")
+		# handler); its leave then stands.
+		if code == "host-left":
+			_set_state("host-left")
+			if generation != _generation or _closed: return
 		_clear_membership()
+		if generation != _generation or _closed: return
 		_set_state("failed")
 		lobby_operation_failed.emit(code, message)
 
 func _refresh_roster() -> bool:
 	var members: Array = bridge.lobby_members(lobby_id)
 	if not members.has(_authority) or bridge.lobby_owner(lobby_id) != _authority or not members.has(bridge.user_id):
-		var code := "unavailable" if not members.has(bridge.user_id) else "host-left"
+		# Only another member's authority can leave. A local authority that
+		# lost ownership (its own Steam link dropped; no recovery for a host)
+		# has lost the lobby: connection-lost, not host-left.
+		var code := "host-left" if members.has(bridge.user_id) and _authority != bridge.user_id else "unavailable"
 		_fail_membership(code, "Original authority or local member left the lobby")
 		return false
 	for id in _members:
@@ -448,6 +463,10 @@ func _end_recovery(code: String, message: String) -> void:
 		_operation.done = true
 		_operation.result = _failure(code, message)
 	var generation := _generation
+	if code == "host-left":
+		# As in _fail_membership: the host is gone, not the local player.
+		_set_state("host-left")
+		if generation != _generation or _closed: return
 	_clear_membership()
 	if generation != _generation or _closed: return
 	_set_state("failed")

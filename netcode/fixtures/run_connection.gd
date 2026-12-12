@@ -8,7 +8,8 @@
 ## Time is explicit: every case drives poll(now_ms), so no check sleeps.
 ##
 ##   C  connection states: host, guest, resync reasons, host-left off and on
-##      the web, the hold timeout, the lobby's own states, ending once.
+##      the web, the hold timeout, the lobby's own states, ending once, and
+##      the Steam backend's own order when the host leaves (C9).
 ##   P  player states: away only after the 10 s quiet stretch, back, gone,
 ##      newcomers, the local player never reported, the away host on the web,
 ##      and a player who left the game but stayed in the room (P4).
@@ -46,6 +47,7 @@ func _initialize() -> void:
 	_case_c6_lobby_states()
 	_case_c7_stop_reasons()
 	_case_c8_close()
+	_case_c9_steam_host_left()
 	_case_p1_away_after_quiet()
 	_case_p2_gone_and_new()
 	_case_p3_host_away_on_web()
@@ -291,6 +293,53 @@ func _case_c8_close() -> void:
 	_check(_last(u) == [CouchConnection.STATE_ENDED, CouchConnection.END_LEFT] and u["states"].size() == 3, "C8 close() ends left exactly once (got %s)" % [u["states"]])
 	_check(not (u["s"] as _Session).session_started.is_connected(c._on_session_started), "C8 close() lets go of the session")
 	_free(u)
+
+
+func _case_c9_steam_host_left() -> void:
+	# The Steam backend's order when the lobby's original owner is gone
+	# (steam_backend.gd _fail_membership): no roster naming Steam's new owner,
+	# the lobby state host-left, the roster emptied, then failed. Before issue
+	# 66 the state was leaving, which ended the match "left".
+	for who in ["g1", "g2"]:
+		var u := _make("steam", who, _rows_three())
+		var c: CouchConnection = u["c"]
+		_start_guest(u)
+		var l: _Lobby = u["l"]
+		l.state_changed.emit("host-left")
+		l.set_rows([])
+		l.state_changed.emit("failed")
+		_check(_ended_host_left(c), "C9[%s] the Steam lobby losing its owner ends host-left, not left (got %s %s)" % [who, c.state, c.end_reason])
+		_check(c.overlay_lines() == ["Hana left the game"] and _ends(u) == 1, "C9[%s] once, named for the old host (got %s, %s)" % [who, c.overlay_lines(), u["states"]])
+		_free(u)
+	# Before any session the host is read from the roster for the name.
+	var v := _make("steam", "g2", _rows_three())
+	(v["l"] as _Lobby).state_changed.emit("host-left")
+	_check(_ended_host_left(v["c"]) and (v["c"] as CouchConnection).overlay_lines() == ["Hana left the game"], "C9 before a session the name comes from the roster (got %s)" % [(v["c"] as CouchConnection).overlay_lines()])
+	# A recovery that finds the host gone: the backend dropped the roster when
+	# the guest's own link went, long before. The session named no host.
+	var r := _make("steam", "g1", _rows_three())
+	(r["s"] as _Session).session_started.emit(1, false, 1, "host", "")
+	(r["s"] as _Session).snapshot_received.emit({})
+	(r["l"] as _Lobby).state_changed.emit("reconnecting")
+	(r["l"] as _Lobby).set_rows([])
+	(r["l"] as _Lobby).state_changed.emit("host-left")
+	(r["l"] as _Lobby).state_changed.emit("failed")
+	_check(_ended_host_left(r["c"]) and (r["c"] as CouchConnection).overlay_lines() == ["Hana left the game"], "C9 a recovery that finds the host gone ends host-left, named from the roster at the session's start (got %s %s)" % [(r["c"] as CouchConnection).end_reason, (r["c"] as CouchConnection).overlay_lines()])
+	_free(r)
+	# The local player's own leave still ends left, and a lost lobby connection-lost.
+	var w := _make("steam", "g1", _rows_three())
+	_start_guest(w)
+	(w["l"] as _Lobby).state_changed.emit("leaving")
+	(w["l"] as _Lobby).set_rows([])
+	(w["l"] as _Lobby).state_changed.emit("idle")
+	_check((w["c"] as CouchConnection).end_reason == CouchConnection.END_LEFT, "C9 your own leave still ends left (got %s)" % (w["c"] as CouchConnection).end_reason)
+	var x := _make("steam", "g1", _rows_three())
+	_start_guest(x)
+	(x["l"] as _Lobby).state_changed.emit("failed")
+	_check((x["c"] as CouchConnection).end_reason == CouchConnection.END_CONNECTION_LOST, "C9 a lobby failing for another reason still ends connection-lost (got %s)" % (x["c"] as CouchConnection).end_reason)
+	_free(v)
+	_free(w)
+	_free(x)
 
 
 # --- P: player states ----------------------------------------------------------

@@ -185,7 +185,16 @@ exercise the shared facade without Steam.
 `await lobby.host({"visibility": "private", "max_players": 2})`,
 `await lobby.join(id)`, `lobby.leave()`, and
 `await lobby.open_invite_overlay()` use shared response objects; error codes are
-in `metadata.error_code`. States are idle/creating/joining/joined/leaving/failed.
+in `metadata.error_code`. States are idle/creating/joining/joined/reconnecting/leaving/host-left/failed.
+`leaving` is only your own leave, on its way to `idle`. When another member's
+original ownership is gone, the lobby passes through `host-left` on its way to
+`failed`, and `operation_failed` reports `host-left`; a `CouchConnection` ends
+`host-left` from it. Any other loss of a joined lobby (you were removed, slot
+metadata never converged, or you hosted and Steam moved ownership away from
+you) goes straight to `failed` (`unavailable`, `metadata-timeout`,
+`metadata-failed`), which a `CouchConnection` ends `connection-lost`. Leaving
+from a listener during either stands: the lobby ends `idle`, with no failure
+after it.
 One membership operation is allowed. Timeouts default to 10 seconds, with a
 3-second metadata wait. Native uncorrelated requests remain reserved after a
 caller timeout; creation retains its reservation until both creation and entry

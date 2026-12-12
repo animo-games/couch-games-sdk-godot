@@ -287,6 +287,10 @@ func _on_session_started(_epoch: int, is_host_role: bool, _slot: int, peer_id: S
 			_host_id = peer_id
 		if not peer_name.is_empty():
 			_host_name = peer_name
+		else:
+			# From the roster as it stands, for an end that comes after the
+			# roster has dropped the host (a Steam recovery that finds them gone).
+			_remember_host_name(_host_id)
 		# A session that says it has no baseline (CouchRollbackAdapter) is
 		# playing from its start; every other guest waits for a snapshot.
 		_has_baseline = _session != null and _session.get("baseline_required") == false
@@ -348,6 +352,12 @@ func _on_lobby_state(lobby_state: String) -> void:
 			_end(END_CONNECTION_LOST)
 		"leaving":
 			_end(END_LEFT)
+		"host-left":
+			# The lobby's original owner is gone (Steam), not the local player:
+			# contract rule 3.4b. It comes before the lobby drops its roster, so
+			# the old host's row still names them.
+			_remember_host_name(_host_id if not _host_id.is_empty() else _host_from_roster())
+			_end(END_HOST_LEFT)
 
 
 func _on_players(rows: Array) -> void:
@@ -530,6 +540,12 @@ func _host_moved() -> bool:
 		return false
 	var now_host := _host_from_roster()
 	return not now_host.is_empty() and now_host != _host_id
+
+
+## Names the host for the end text from its roster row, unless a name is known.
+func _remember_host_name(host_id: String) -> void:
+	if _host_name.is_empty() and _players.has(host_id):
+		_host_name = str(_players[host_id]["name"])
 
 
 func _session_field(key: String) -> String:

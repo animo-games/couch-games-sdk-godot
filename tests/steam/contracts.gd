@@ -18,6 +18,10 @@ class HungBackend extends CouchGamesBackend:
 	func initialize() -> void: await finish
 	func is_available() -> bool: return true
 	func shutdown() -> void: shutdowns += 1
+class ScriptedSession extends RefCounted:
+	signal session_started(epoch: int, is_host: bool, local_slot: int, peer_id: String, peer_name: String)
+	signal session_stopped(reason: String)
+	signal snapshot_received(body: Dictionary)
 class HungMetadata extends CouchGamesBackend:
 	signal finish
 	func is_available() -> bool: return true
@@ -39,6 +43,7 @@ func _run() -> void:
 	await _fixture_start_order()
 	await _outage_recovery()
 	await _outage_recovery_limits()
+	await _host_left_connection()
 	await _lifecycle_validation()
 	await _achievements()
 	await _hardening_regressions()
@@ -589,6 +594,113 @@ func _outage_recovery_limits() -> void:
 			check(not guest.is_available() and guest.get("_recovery").is_empty(), "account change cancels recovery")
 		else:
 			check(guest.state == "joined" and guest.lobby_id == id, "outage completes recovery: " + scenario)
+
+## Issue 66, contract rules 3.4 and 3.5, over the real backend and CouchLobby
+## with a CouchConnection per member. When the lobby's original owner leaves,
+## every guest ends host-left once, named for the old host, whether or not the
+## provider names a new owner first. Your own leave still ends left, also from
+## inside the host-left state; a lost lobby (removed, or a host whose ownership
+## moved) ends connection-lost.
+func _host_left_connection() -> void:
+	for scenario in ["owner-moves", "owner-stale", "own-leave", "recovery", "leave-in-host-left", "removed", "host-loses-ownership"]:
+		var provider := Bridge.new()
+		var host := _backend(provider)
+		await host.initialize()
+		await host.lobby_host({"max_players": 3})
+		var id: String = host.lobby_id
+		var members := [host]
+		for index in range(2):
+			var guest_provider := Bridge.new()
+			guest_provider.user_id = "7656119800000001%d" % index
+			guest_provider.hub = provider.hub
+			var guest := _backend(guest_provider)
+			await guest.initialize()
+			await guest.lobby_join(id)
+			members.append(guest)
+		var lobbies := []
+		var connections := []
+		var ends := []
+		for index in range(3):
+			var lobby := CouchLobby.new()
+			lobby.setup(members[index])
+			root.add_child(lobby)
+			_owned.append(lobby)
+			lobby.refresh_players()
+			var session := ScriptedSession.new()
+			var connection := CouchConnection.new()
+			connection.platform = "steam"
+			connection.log_enabled = false
+			connection.overlay_enabled = false
+			connection.bind(session, lobby)
+			var ended := [0]
+			connection.state_changed.connect(func(value, _reason):
+				if value == CouchConnection.STATE_ENDED: ended[0] += 1)
+			session.session_started.emit(1, index == 0, index, "" if index == 0 else provider.user_id, "")
+			session.snapshot_received.emit({})
+			lobbies.append(lobby)
+			connections.append(connection)
+			ends.append(ended)
+		var guests := members.slice(1)
+		check(connections.all(func(c): return c.state == CouchConnection.STATE_LIVE), "host-left fixture: host and two guests live: " + scenario)
+		var failures := []
+		guests[0].lobby_operation_failed.connect(func(code, _message): failures.append(code))
+		match scenario:
+			"recovery":
+				var outage: Node = guests[0].bridge
+				outage.online = false
+				outage.connection_changed.emit(false)
+				check(connections[1].reason == CouchConnection.REASON_OWN_CONNECTION, "an outage is the guest's own connection")
+				host.lobby_leave()
+				outage.online = true
+				outage.connection_changed.emit(true)
+			"own-leave":
+				guests[0].lobby_leave()
+			"leave-in-host-left":
+				# A game that leaves the lobby when its match ends host-left.
+				lobbies[1].state_changed.connect(func(value):
+					if value == "host-left": guests[0].lobby_leave())
+				host.lobby_leave()
+			"removed":
+				provider.hub.lobbies[id].members.erase(guests[0].bridge.user_id)
+				provider.notify_roster(id)
+			"host-loses-ownership":
+				# The host's own Steam link dropped and Steam moved ownership.
+				provider.hub.lobbies[id].owner = guests[0].bridge.user_id
+				provider.notify_roster(id)
+			_:
+				host.lobby_leave()
+				# Steam names a new owner when the owner leaves; the fake keeps the old one.
+				if scenario == "owner-moves": provider.hub.lobbies[id].owner = guests[0].bridge.user_id
+		for step in range(4):
+			await process_frame
+			for member in members: member.poll(Time.get_ticks_msec())
+		match scenario:
+			"own-leave":
+				check(connections[1].end_reason == CouchConnection.END_LEFT and ends[1][0] == 1, "your own Steam leave still ends left, once (got %s, %d)" % [connections[1].end_reason, ends[1][0]])
+				check(connections[2].state == CouchConnection.STATE_LIVE and connections[0].state == CouchConnection.STATE_LIVE, "another guest leaving ends nothing (got %s / %s)" % [connections[2].state, connections[0].state])
+			"recovery":
+				check(guests[0].state == "failed" and connections[1].end_reason == CouchConnection.END_HOST_LEFT and connections[1].overlay_lines() == ["Player 01 left the game"] and ends[1][0] == 1,
+					"a recovery that finds the host gone ends host-left once (got %s %s %s %d)" % [guests[0].state, connections[1].end_reason, connections[1].overlay_lines(), ends[1][0]])
+			"leave-in-host-left":
+				check(guests[0].state == "idle" and failures.is_empty() and guests[0].lobby_id.is_empty(), "a leave from inside the host-left state stands: idle, no failure after it (got %s %s)" % [guests[0].state, failures])
+				check(connections[1].end_reason == CouchConnection.END_HOST_LEFT and ends[1][0] == 1, "and the match ended host-left once (got %s %d)" % [connections[1].end_reason, ends[1][0]])
+				check(guests[1].state == "failed" and connections[2].end_reason == CouchConnection.END_HOST_LEFT, "the other guest is unaffected (got %s %s)" % [guests[1].state, connections[2].end_reason])
+			"removed":
+				check(guests[0].state == "failed" and failures == ["unavailable"] and connections[1].end_reason == CouchConnection.END_CONNECTION_LOST and ends[1][0] == 1,
+					"a guest removed from the lobby ends connection-lost once, not left (got %s %s %s %d)" % [guests[0].state, failures, connections[1].end_reason, ends[1][0]])
+			"host-loses-ownership":
+				check(host.state == "failed" and connections[0].end_reason == CouchConnection.END_CONNECTION_LOST and ends[0][0] == 1,
+					"a host whose ownership moved lost the lobby: connection-lost once, not host-left (got %s %s %d)" % [host.state, connections[0].end_reason, ends[0][0]])
+				for index in [1, 2]:
+					check(connections[index].end_reason == CouchConnection.END_HOST_LEFT and connections[index].overlay_lines() == ["Player 01 left the game"],
+						"its guests read the authority gone: host-left (got %s %s)" % [connections[index].end_reason, connections[index].overlay_lines()])
+			_:
+				for index in [1, 2]:
+					var connection: CouchConnection = connections[index]
+					check(members[index].state == "failed" and connection.end_reason == CouchConnection.END_HOST_LEFT and connection.overlay_lines() == ["Player 01 left the game"] and ends[index][0] == 1,
+						"%s: guest %d ends host-left once, named for the old host (got %s %s %s %d)" % [scenario, index, members[index].state, connection.end_reason, connection.overlay_lines(), ends[index][0]])
+		for connection in connections: connection.free()
+		for member in members: member.shutdown()
 
 func _award_call(awards: Node, key: String, job: Dictionary) -> void:
 	job.result = await awards.unlock(key)
