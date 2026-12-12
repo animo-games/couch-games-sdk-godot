@@ -363,10 +363,14 @@ reads the host with the lobby's `get_host()`, so rows without a `role` work
 too. Moving the world to the new host instead, from its latest snapshot, may
 come later as an opt-in for games that can rebuild from one.
 
-Steam moves lobby ownership when the owner leaves, but the SDK's Steam backend
-leaves a lobby whose original owner is gone before any roster names the new
-one, so there the match ends with the lobby: today the connection reads that
-as `left`, not `host-left`.
+On Steam the match ends with the lobby. Steam moves lobby ownership when the
+owner leaves, but the SDK's Steam backend doesn't wait for a roster naming the
+new owner: once the lobby's original owner is gone it leaves the lobby, going
+through the lobby state `host-left` (not `leaving`, which is your own leave)
+on its way to `failed`. The connection ends `host-left` on that state, named
+for the old host, whether or not Steam had named a new owner yet. A guest
+whose own Steam connection dropped and whose recovery finds the original owner
+gone ends the same way.
 
 ### The overlay
 
@@ -824,7 +828,8 @@ These tables are for games that read the session directly. With a
 | `lobby-unavailable`, anything else | `ended` (`connection-lost`) |
 
 The lobby's own states (Steam) count too: `reconnecting` is `reconnecting`
-(`own-connection`), `failed` ends `connection-lost`, and `leaving` ends `left`.
+(`own-connection`), `failed` ends `connection-lost`, `leaving` ends `left`, and
+`host-left` (the lobby's original owner is gone) ends `host-left`.
 
 ### Why a session stopped (`session_stopped(reason)`)
 
