@@ -20,8 +20,10 @@
 ##     transport_refused and nothing starts;
 ##   - the first evaluate() waits until the transport is ready (every guest
 ##     routed), or ready_timeout_ms, since a guest's hello retry recovers anyway;
-##   - re-routing: when a WebRTC link dies for good (reroute_pending), the host
-##     stops the session ("reroute"), moves the guest, and starts a new epoch;
+##   - re-routing: when a WebRTC link dies for good (reroute_pending: rebuilds
+##     exhausted, a rebuild that never connected, or no peer connection), the
+##     host stops the session ("reroute"), moves the guest, and starts a new
+##     epoch; the moved guest resyncs when its route ack arrives;
 ##   - a CouchConnection, bound and polled, as `connection`. When it ends
 ##     host-left (the host left, or the host role moved: contract rule 3.4c)
 ##     the driver stops its session ("host-left") and transport, so no session
@@ -268,7 +270,10 @@ func poll(now_ms: int) -> void:
 		return
 	if _reroute_pending:
 		_reroute_pending = false
-		_apply_reroutes()
+		# A queued guest that left the roster since is no longer pending:
+		# with nothing to move, the epoch runs on.
+		if not _transport.pending_reroutes().is_empty():
+			_apply_reroutes()
 	if _waiting_ready:
 		if _transport_ready() or now_ms >= _ready_deadline_ms:
 			_waiting_ready = false

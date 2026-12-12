@@ -31,11 +31,16 @@
 ##     guest's star link has not come up LINK_DEADLINE after its report;
 ##   - `star` when the guest's probe passed and its link is up.
 ##
-## Re-routing. A star guest whose link dies for good (`rebuild-exhausted`) is
-## queued in pending_reroutes() and announced with reroute_pending; nothing
-## moves until the driver calls apply_pending_reroutes() between epochs (stop the
-## session, apply, evaluate). Changing a route under a live epoch would be the
-## split this file exists to prevent.
+## Re-routing. A star guest whose link is gone for good is queued in
+## pending_reroutes() and announced with reroute_pending, whatever the star
+## called it (LINK_DEAD_GAPS: the host gave up rebuilding it, a rebuild never
+## connected, or its peer connection could not be made); nothing moves until
+## the driver calls apply_pending_reroutes() between epochs (stop the session,
+## apply, evaluate). Changing a route under a live epoch would be the split this
+## file exists to prevent. The new epoch's hellos go out before the moved
+## guest's ack arrives, so they never reach it; its ack is therefore reported
+## as transport_gap(peer, "link-rebuild"), and the host's session asks it to
+## hello again and sends it the world, as for a rebuilt link.
 ##
 ## Sending. A host sends to each guest on that guest's route only, and only
 ## once the guest has acknowledged it. Host broadcast() is one send per routed
@@ -62,6 +67,10 @@ const ROUTES := [ROUTE_STAR, ROUTE_LOBBY, ROUTE_NONE]
 const RETRY_MS := 1000
 ## How long the host waits for a reported guest's star link before the tunnel.
 const DEFAULT_LINK_DEADLINE_MS := 12_000
+## Star gaps that mean a guest's link is gone for good: the host gave up
+## rebuilding it, a rebuild never connected, or its peer connection could not
+## be made. Each queues a re-route.
+const LINK_DEAD_GAPS := ["rebuild-exhausted", "connect-failed", "pc-init-failed"]
 
 signal envelope_received(envelope: Dictionary, sender_peer_id: String)
 signal peer_ready(peer_id: String)
@@ -98,7 +107,7 @@ var _now_ms := 0
 
 # Host.
 var _next_round := 0
-var _peers: Dictionary = {}          # guest id -> {route, round, acked, reported, ok, reason, deadline, next_send}
+var _peers: Dictionary = {}          # guest id -> {route, round, acked, was_routed, reported, ok, reason, deadline, next_send}
 var _star_up: Dictionary = {}        # guest id -> true while its star link is up
 var _pending: Dictionary = {}        # guest id -> route it moves to at apply_pending_reroutes()
 
@@ -326,8 +335,16 @@ func _on_ack(pid: String, d: Dictionary) -> void:
 	if p["acked"]:
 		return
 	p["acked"] = true
-	if p["route"] != ROUTE_NONE:
-		peer_ready.emit(pid)
+	var rerouted: bool = p["was_routed"]
+	p["was_routed"] = true
+	if p["route"] == ROUTE_NONE:
+		return
+	peer_ready.emit(pid)
+	# A re-routed guest is still in the epoch it had: the session's hellos for
+	# the new one went out before this ack. As for a rebuilt link, the host
+	# asks it to hello again and sends it the world.
+	if rerouted:
+		transport_gap.emit(pid, "link-rebuild")
 
 
 func _on_players(rows: Array) -> void:
@@ -341,7 +358,7 @@ func _on_players(rows: Array) -> void:
 			continue
 		present[pid] = true
 		if not _peers.has(pid):
-			_peers[pid] = {"route": "", "round": -1, "acked": false, "reported": false, "ok": false, "reason": "", "deadline": 0, "next_send": 0}
+			_peers[pid] = {"route": "", "round": -1, "acked": false, "was_routed": false, "reported": false, "ok": false, "reason": "", "deadline": 0, "next_send": 0}
 	for pid in _peers.keys():
 		if not present.has(pid):
 			_peers.erase(pid)
@@ -365,7 +382,7 @@ func _on_star_lost(pid: String) -> void:
 func _on_star_gap(pid: String, reason: String) -> void:
 	if not _star_route_for(pid):
 		return
-	if _is_host and reason == "rebuild-exhausted" and not _pending.has(pid):
+	if _is_host and reason in LINK_DEAD_GAPS and not _pending.has(pid):
 		_pending[pid] = ROUTE_NONE if _require_datagram else ROUTE_LOBBY
 		reroute_pending.emit(pid)
 	transport_gap.emit(pid, reason)

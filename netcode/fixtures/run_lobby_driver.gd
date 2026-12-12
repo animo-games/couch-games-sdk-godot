@@ -14,7 +14,11 @@
 ##   D2  the first evaluate() waits until every guest is routed.
 ##   D3  ...or until ready_timeout_ms, when a guest never answers.
 ##   D4  rebuild-exhausted: the host stops "reroute", moves the guest and starts
-##       a new epoch in its next poll, and its connection stays live.
+##       a new epoch in its next poll, and its connection stays live. Run twice:
+##       on the synchronous hub, and on a queued one that delivers each poll's
+##       messages after every driver has polled, as a real lobby does. There
+##       the guest's route ack lands after the new epoch's hellos went out, and
+##       the guest still resyncs.
 ##   D5  refusals reach transport_refused: from pick(), and from the host.
 ##   D6  drop_in: a host left alone keeps its session and epoch, and the next
 ##       arrival joins it; without drop_in, or with one slot, it stops.
@@ -33,6 +37,9 @@
 ##       new host session starts and no world reaches the other guest.
 ##       A host who leaves with no role move (off the web) ends host-left too,
 ##       and the driver stops at its next poll.
+##   D13 a guest queued for a re-route leaves the roster before the host's
+##       next poll: nothing is left to move, so the driver doesn't stop
+##       "reroute" or start a new epoch for it.
 ##
 ## Exit codes: 0 = every check passed, 1 = at least one failed.
 extends SceneTree
@@ -59,6 +66,7 @@ func _run() -> void:
 	await _case_d10_steam()
 	await _case_d11_clock_at_bind()
 	await _case_d12_host_role_moves()
+	await _case_d13_rerouted_guest_left()
 	if _failures == 0:
 		print("COUCH_LOBBY_DRIVER_OK: %d check(s)" % _checks)
 	else:
@@ -69,8 +77,9 @@ func _run() -> void:
 # --- harness ---------------------------------------------------------------
 
 ## A world: the hub, the star net, the clock and the drivers by id.
-func _world(ids: Array) -> Dictionary:
+func _world(ids: Array, queued := false) -> Dictionary:
 	var hub := _Hub.new()
+	hub.queued = queued
 	var w := {"hub": hub, "stars": _StarNet.new(), "now": 1000, "d": {}, "lobby": {}}
 	for id in ids:
 		w["lobby"][id] = hub.endpoint(id, id == "host")
@@ -125,6 +134,7 @@ func _tick(w: Dictionary, steps: int = 1, step_ms: int = 500) -> void:
 		w["now"] += step_ms
 		for id in w["d"]:
 			(w["d"][id]["net"] as CouchLobbySession).poll(w["now"])
+		(w["hub"] as _Hub).pump()
 
 
 func _free(w: Dictionary) -> void:
@@ -200,27 +210,56 @@ func _case_d3_ready_timeout() -> void:
 # --- D4 ----------------------------------------------------------------------
 
 func _case_d4_reroute() -> void:
-	var w := _world(["host", "ga"])
+	await _d4_reroute(false, "")
+	await _d4_reroute(true, " (queued hub)")
+
+
+func _d4_reroute(queued: bool, via: String) -> void:
+	var w := _world(["host", "ga"], queued)
 	var host := await _driver(w, "host", {}, {"probe_ok": true})
 	var ga := await _driver(w, "ga", {}, {"probe_ok": true})
 	(w["stars"] as _StarNet).connect_link("ga")
 	_tick(w, 6)
 	var first_epoch: int = _net(w, "host").session.epoch
-	_check(host["started"].size() == 1 and ga["snapshots"].has(1), "D4 setup: live on the star")
+	_check(host["started"].size() == 1 and ga["snapshots"].has(1), "D4 setup: live on the star" + via)
 	(w["stars"] as _StarNet).gap("host", "ga", "rebuild-exhausted")
-	_check(_net(w, "host").session.active and _net(w, "host").session.epoch == first_epoch, "D4 nothing moves inside the transport's signal")
+	_check(_net(w, "host").session.active and _net(w, "host").session.epoch == first_epoch, "D4 nothing moves inside the transport's signal" + via)
 	host["world"]["rev"] = 2
 	_tick(w, 1)
-	_check(host["stopped"] == ["reroute"], "D4 the host stops with reason reroute in its next poll (got %s)" % [host["stopped"]])
-	_check(host["started"].size() == 2 and _net(w, "host").session.epoch != first_epoch, "D4 a new epoch starts right after")
-	_check((_net(w, "host").transport as CouchRoutedTransport).route_for("ga") == "lobby", "D4 the guest moved to the tunnel")
+	_check(host["stopped"] == ["reroute"], "D4 the host stops with reason reroute in its next poll (got %s)%s" % [host["stopped"], via])
+	_check(host["started"].size() == 2 and _net(w, "host").session.epoch != first_epoch, "D4 a new epoch starts right after" + via)
+	_check((_net(w, "host").transport as CouchRoutedTransport).route_for("ga") == "lobby", "D4 the guest moved to the tunnel" + via)
 	_tick(w, 6)
-	_check(ga["snapshots"].has(2), "D4 the guest resyncs on the new route (got %s)" % [ga["snapshots"]])
+	_check(ga["snapshots"].has(2), "D4 the guest resyncs on the new route (got %s)%s" % [ga["snapshots"], via])
 	var states: Array = host["states"]
-	_check(states.filter(func(s): return s[0] != CouchConnection.STATE_LIVE).is_empty() and _net(w, "host").connection.state == CouchConnection.STATE_LIVE, "D4 the host's connection stays live through the reroute (got %s)" % [states])
-	_check(_net(w, "ga").send_intent({"n": 9}), "D4 the guest sends after the reroute")
+	_check(states.filter(func(s): return s[0] != CouchConnection.STATE_LIVE).is_empty() and _net(w, "host").connection.state == CouchConnection.STATE_LIVE, "D4 the host's connection stays live through the reroute (got %s)%s" % [states, via])
+	_check(_net(w, "ga").send_intent({"n": 9}), "D4 the guest sends after the reroute" + via)
 	_tick(w, 2)
-	_check(host["intents"].has(["ga", 9]), "D4 the host hears it on the tunnel")
+	_check(host["intents"].has(["ga", 9]), "D4 the host hears it on the tunnel" + via)
+	_free(w)
+
+
+# --- D13 ---------------------------------------------------------------------
+
+func _case_d13_rerouted_guest_left() -> void:
+	var w := _world(["host", "ga", "gb"])
+	# Two input slots: a guest leaving frees its slot, the epoch runs on.
+	var host := await _driver(w, "host", {"policy": _policy(2)}, {"probe_ok": true})
+	await _driver(w, "ga", {"policy": _policy(2)}, {"probe_ok": true})
+	var gb := await _driver(w, "gb", {"policy": _policy(2)}, {"probe_ok": true})
+	(w["stars"] as _StarNet).connect_link("ga")
+	(w["stars"] as _StarNet).connect_link("gb")
+	_tick(w, 6)
+	var first_epoch: int = _net(w, "host").session.epoch
+	_check(host["started"].size() == 1 and gb["snapshots"].has(1), "D13 setup: live on the star")
+	(w["stars"] as _StarNet).gap("host", "ga", "rebuild-exhausted")
+	(w["hub"] as _Hub).set_roster(["host", "gb"])
+	var routed: CouchRoutedTransport = _net(w, "host").transport
+	_check(routed.pending_reroutes().is_empty(), "D13 the guest that left is no longer pending (got %s)" % [routed.pending_reroutes()])
+	_tick(w, 2)
+	_check(not host["stopped"].has("reroute"), "D13 the host doesn't stop reroute with nothing to move (got %s)" % [host["stopped"]])
+	_check(_net(w, "host").session.active and _net(w, "host").session.epoch == first_epoch, "D13 the epoch carries on (got %d, was %d)" % [_net(w, "host").session.epoch, first_epoch])
+	_check(routed.route_for("gb") == "star", "D13 the other guest stays on the star (got %s)" % routed.route_for("gb"))
 	_free(w)
 
 
@@ -529,6 +568,11 @@ class _Hub extends RefCounted:
 	var status: Dictionary = {}        # id -> "disconnected" while away
 	var log: Array = []
 	var host_id := "host"
+	## Queued: send_event only queues; pump() delivers, after every driver
+	## polled, until nothing is left (a reply sent while delivering waits its
+	## turn behind what was already queued).
+	var queued := false
+	var _queue: Array = []
 
 	func endpoint(id: String, is_host: bool) -> _HubLobby:
 		var e := _HubLobby.new(self, id, is_host)
@@ -563,7 +607,20 @@ class _Hub extends RefCounted:
 			out.append({"user_id": id, "username": id, "role": "host" if id == host_id else "guest", "controller_slot": 0 if id == host_id else 1, "status": status.get(id, "playing")})
 		return out
 
+	func pump() -> void:
+		var budget := 500
+		while not _queue.is_empty() and budget > 0:
+			budget -= 1
+			var m: Array = _queue.pop_front()
+			_deliver(m[0], m[1], m[2], m[3])
+
 	func route(from: String, event: String, data: Variant, target: Dictionary) -> void:
+		if queued:
+			_queue.append([from, event, JSON.parse_string(JSON.stringify(data)), target.duplicate()])
+			return
+		_deliver(from, event, data, target)
+
+	func _deliver(from: String, event: String, data: Variant, target: Dictionary) -> void:
 		for id in endpoints.keys():
 			if id == from or not roster_ids.has(id):
 				continue

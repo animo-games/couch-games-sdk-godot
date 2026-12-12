@@ -155,10 +155,10 @@ What it does for you:
   guest that misses the start still gets in through its hello retry.
 - **Answers every guest hello with a full snapshot** from `snapshot_provider`,
   and publishes one when the host's session starts.
-- **Re-routes a dead WebRTC link.** When a guest's link can't be rebuilt, the
-  host ends the session with `"reroute"`, moves that guest to the tunnel and
-  starts a new epoch in its next frame. Every guest resyncs once, and the
-  host's connection stays `live`.
+- **Re-routes a dead WebRTC link.** When a guest's link can't be rebuilt or
+  reconnected, the host ends the session with `"reroute"`, moves that guest to
+  the tunnel and starts a new epoch in its next frame. Every guest resyncs
+  once, the moved one too, and the host's connection stays `live`.
 - **Binds a `CouchConnection`**, as `connection`, and polls it. Read states
   and player states from it as in the next section. Its overlay runs too.
 - **Forwards the session's signals**: `session_started`, `session_stopped`,
@@ -422,10 +422,13 @@ always a rollback one. A player who can't use WebRTC is then refused at
 `pick()`, or by the host, which emits `route_refused(reason)` on that guest's
 transport. Nobody is put on the tunnel.
 
-**A WebRTC link that dies for good.** When a star guest's link can't be rebuilt
-(`transport_gap(peer, "rebuild-exhausted")`), the transport doesn't move it in
-place, because changing a wire under a running session is what breaks it. It
-emits `reroute_pending(peer)` instead, and the move happens between sessions:
+**A WebRTC link that dies for good.** When a star guest's link is gone for
+good, the transport doesn't move it in place, because changing a wire under a
+running session is what breaks it. Three star gaps mean that: the host gave up
+rebuilding the link (`transport_gap(peer, "rebuild-exhausted")`), a rebuild
+never connected (`"connect-failed"`), or its peer connection couldn't be made
+(`"pc-init-failed"`). On any of them the transport emits
+`reroute_pending(peer)` instead, and the move happens between sessions:
 
 ```gdscript
 _transport.reroute_pending.connect(func(_peer: String) -> void:
@@ -435,8 +438,20 @@ _transport.reroute_pending.connect(func(_peer: String) -> void:
 ```
 
 Every guest then resyncs once (`syncing`, then `live` in `CouchConnection`).
-Under `require_datagram` the guest is refused instead.
-`CouchLobbySession` uses the routed transport and does this for you.
+The moved guest's acknowledgement of its new route reaches the host after the
+new epoch's hellos went out, so those never reached it. The transport reports
+that acknowledgement as `transport_gap(peer, "link-rebuild")`, and the host's
+session asks the guest to hello again and sends it the world, as for a rebuilt
+link. Under `require_datagram` the guest is refused instead.
+`CouchLobbySession` uses the routed transport and does this for you, at its
+next poll. If the guest has left the roster by then, nothing is left to move
+and the epoch runs on.
+
+One rebuild that never connects is enough to move a guest. So a star guest who
+loses its network for a while (away, still in the roster) makes the host start
+a new epoch: every guest resyncs once (`syncing`, then `live`), and the away
+guest plays the rest of the match on the tunnel when it comes back. That's the
+trade-off against leaving it on a dead link it can never use again.
 
 ### TCP paths
 
@@ -847,11 +862,12 @@ The lobby's own states (Steam) count too: `reconnecting` is `reconnecting`
 |---|---|---|
 | `peer-reconnected` | Lobby and WebRTC transports | The link to that peer was down and is back. On Couch, from the away flow's events or roster |
 | `peer-rejoined` | Lobby and WebRTC transports | That peer left the roster and came back |
-| `link-rebuild` | WebRTC transport | The host rebuilt the peer's WebRTC link |
+| `link-rebuild` | WebRTC and routed transports | The host rebuilt the peer's WebRTC link, or (routed transport, host) that guest acknowledged the route it was moved to |
 | `steam:*` | Steam backend | A Steam link fact |
 | `rebuild-exhausted` | WebRTC transport | The host gave up rebuilding that peer's link. On the routed transport it also queues a re-route (`reroute_pending`) |
+| `connect-failed`, `pc-init-failed` | WebRTC transport | A link, or a rebuild of it, never connected; or its peer connection couldn't be made. On the routed transport a star guest's link is then gone for good, and it queues a re-route too |
 | `wrong-wire`, `unrouted` | Routed transport | A frame arrived on a wire that isn't that peer's route, or from a peer with no route. Dropped, reported once per peer |
 
 The session resyncs that guest on `peer-reconnected`, `peer-rejoined`,
-`link-rebuild` and `steam:*`. Every other reason, including the last two rows,
-is information only.
+`link-rebuild` and `steam:*`. Every other reason, including the last three
+rows, is information only.

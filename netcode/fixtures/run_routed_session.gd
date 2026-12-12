@@ -21,9 +21,15 @@
 ##       round is adopted.
 ##   F6  rebuild-exhausted mid-session does not re-route in place; only
 ##       apply_pending_reroutes() does, under a new round.
-##   F7  require_datagram: a blocked guest is refused, never put on the tunnel.
+##   F7  require_datagram: a blocked guest is refused, never put on the tunnel;
+##       a dead link refuses its guest, and that is not reported as a rebuild.
 ##   F9  the host's side of the handshake, message by message: nothing is sent
 ##       to a guest before its ack, and only an ack for the current round counts.
+##   F10 a star guest whose link is gone for good is queued for a re-route
+##       whatever the star called it (rebuild-exhausted, connect-failed,
+##       pc-init-failed); a passing gap is not. The re-routed guest's ack is
+##       reported as link-rebuild, once, so the session resyncs it; a guest's
+##       first route is not.
 ##   R1  the same routing over REAL CouchStarTransports and WebRTC links
 ##       (CouchScriptedSignaling, as in G9): one guest on the star, one forced
 ##       to the tunnel. Needs a WebRTC implementation: a FAIL without one, not
@@ -55,6 +61,7 @@ func _run() -> void:
 	_case_f7_require_datagram()
 	_case_f8_ready_query_restart_leave_stats()
 	_case_f9_handshake_by_hand()
+	_case_f10_dead_link_reasons()
 	await _case_r1_real_star()
 	if _failures == 0:
 		print("COUCH_ROUTED_SESSION_OK: %d check(s)" % _checks)
@@ -282,6 +289,34 @@ func _case_f6_no_reroute_in_place() -> void:
 	_check(host.pending_reroutes().is_empty(), "F6 a star gap for a tunnel guest queues nothing (got %s)" % [host.pending_reroutes()])
 
 
+# --- F10 ---------------------------------------------------------------------
+
+func _case_f10_dead_link_reasons() -> void:
+	for reason in ["rebuild-exhausted", "connect-failed", "pc-init-failed"]:
+		var w := _world(true, true, true)
+		_link(w, "ga")
+		_link(w, "gb")
+		_tick(w, 6)
+		var host: CouchRoutedTransport = w["host"]["routed"]
+		var gaps: Array = w["host"]["gaps"]
+		_check(not gaps.has(["ga", "link-rebuild"]) and not gaps.has(["gb", "link-rebuild"]), "F10 %s: a guest's first route is not reported as a rebuild (got %s)" % [reason, gaps])
+		var pending: Array = []
+		host.reroute_pending.connect(func(peer: String) -> void: pending.append(peer))
+		(w["stars"] as _StarNet).gap("host", "ga", "handshake-restart")
+		(w["stars"] as _StarNet).gap("host", "ga", "link-rebuild")
+		_check(host.pending_reroutes().is_empty() and pending.is_empty(), "F10 %s: a passing gap queues nothing (got %s)" % [reason, host.pending_reroutes()])
+		(w["stars"] as _StarNet).gap("host", "ga", reason)
+		_check(host.pending_reroutes() == ["ga"] and pending == ["ga"], "F10 %s: queued as a pending re-route (got %s / %s)" % [reason, host.pending_reroutes(), pending])
+		_check(host.route_for("ga") == "star", "F10 %s: not moved in place (got %s)" % [reason, host.route_for("ga")])
+		var mark := gaps.size()
+		host.apply_pending_reroutes()
+		_tick(w, 4)
+		_check(host.route_for("ga") == "lobby" and _route(w, "a") == "lobby", "F10 %s: apply_pending_reroutes() moves it to the tunnel (got %s / %s)" % [reason, host.route_for("ga"), _route(w, "a")])
+		var after := gaps.slice(mark)
+		_check(after.count(["ga", "link-rebuild"]) == 1, "F10 %s: the re-routed guest's ack is reported as link-rebuild, once (got %s)" % [reason, after])
+		_check(not after.has(["gb", "link-rebuild"]), "F10 %s: nobody else is (got %s)" % [reason, after])
+
+
 # --- F7 ----------------------------------------------------------------------
 
 func _case_f7_require_datagram() -> void:
@@ -305,6 +340,7 @@ func _case_f7_require_datagram() -> void:
 	host.apply_pending_reroutes()
 	_tick(v, 4)
 	_check(host.route_for("ga") == "none", "F7 a dead link is refused under require_datagram (got %s)" % host.route_for("ga"))
+	_check(not (v["host"]["gaps"] as Array).has(["ga", "link-rebuild"]), "F7 a guest refused at the re-route is not reported as a rebuild (got %s)" % [v["host"]["gaps"]])
 
 
 # --- F8 ----------------------------------------------------------------------
