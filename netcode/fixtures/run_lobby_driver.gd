@@ -526,7 +526,10 @@ func _case_d12_host_role_moves() -> void:
 		var net := _net(w, id)
 		_check(net.session == null and net.transport == null and not net.is_active(), "D12 %s's driver stops its session and transport on host-left" % id)
 		_check(w["d"][id]["stopped"].has("host-left") and not w["d"][id]["stopped"].has("stopped"), "D12 %s's game hears session_stopped(host-left) (got %s)" % [id, w["d"][id]["stopped"]])
-	_check(not ga_lobby.players_changed.is_connected(ga_connection._on_players) and _net(w, "ga").connection == ga_connection and ga_connection.end_reason == CouchConnection.END_HOST_LEFT, "D12 the ended connection lets go of the lobby and stays readable")
+	_check(_net(w, "ga").connection == ga_connection and ga_connection.end_reason == CouchConnection.END_HOST_LEFT, "D12 the ended connection stays readable")
+	var ga_lobby_now: Object = w["lobby"]["ga"]
+	await _net(w, "ga").start(ga_lobby_now)
+	_check(not ga_lobby.players_changed.is_connected(ga_connection._on_players), "D12 and lets go of the lobby at the next start")
 	# A new match: both start again under ga, the host now.
 	await _net(w, "ga").start(ga_lobby)
 	await _net(w, "gb").start(w["lobby"]["gb"])
@@ -861,10 +864,11 @@ func _case_d20_connection_ends_session() -> void:
 		var connection := net.connection
 		var seen: Array = w["d"][role]["stopped"]
 		_check(connection.state == CouchConnection.STATE_LIVE and seen.is_empty(), "D20 %s: the match runs first" % role)
+		var heard := []
+		connection.state_changed.connect(func(s: String, _r: String) -> void: heard.append([s, net.is_active(), net.session.send_intent({"a": 1}), seen.duplicate()]))
 		connection.fail()
-		_check(net.is_active() and seen.is_empty(), "D20 %s: the session isn't stopped from inside the connection's signal" % role)
-		net.poll(w["now"])
-		_check(seen == ["connection-lost"] and net.session == null and net.transport == null and net.connection == connection, "D20 %s: at the next poll it stops with the connection's end reason (got %s)" % [role, seen])
+		_check(heard == [[CouchConnection.STATE_ENDED, false, false, []]], "D20 %s: the session is halted when the game hears ended, and told stopped after (got %s)" % [role, heard])
+		_check(seen == ["connection-lost"] and net.session == null and net.transport == null and net.connection == connection, "D20 %s: then at once it stops with the connection's end reason (got %s)" % [role, seen])
 		_check(not net.send_intent({"a": 1}) and not net.send_snapshot({"a": 1}), "D20 %s: and sends nothing more" % role)
 		await net.start(w["lobby"][role])
 		_tick(w, 14)

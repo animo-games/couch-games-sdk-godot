@@ -43,6 +43,11 @@ extends Node
 
 signal state_changed(state: String, reason: String)
 signal player_state_changed(user_id: String, state: String)
+## Right after every handler of state_changed has heard `ended`. The standard
+## driver ends its session here (contract rule 3.9).
+signal end_told(end_reason: String)
+## Right before `ended` is told. The standard driver halts its session here.
+signal ending(end_reason: String)
 ## A link's selected path is not UDP while require_datagram is on. Once per path
 ## (its ICE ufrag). `path` is a CouchWebRTC.get_connection_paths() entry.
 signal stream_path_detected(path: Dictionary)
@@ -330,6 +335,11 @@ func _on_session_stopped(stop_reason: String) -> void:
 		else:
 			_left_name = _session_field("left_player_name")
 			_end(END_PLAYER_LEFT)
+	elif stop_reason == "host-left" and _host_role_unheld():
+		# The roster names no host, but this guest's host is still in it:
+		# nothing has changed hands, and the session says hello again once a
+		# host is named. On the web and off it.
+		_enter(STATE_RECONNECTING, REASON_HOST_AWAY)
 	elif stop_reason == "host-left" or (not _is_host and stop_reason == "roster-too-small"):
 		if platform_ui:
 			# On the web a host who left ends the room and unloads the game, so
@@ -421,6 +431,11 @@ func _on_players(rows: Array) -> void:
 		# states when it hears the end already finds the old host gone.
 		_log("the host role moved from %s" % _host_id)
 		_end(END_HOST_LEFT)
+	elif _state == STATE_RECONNECTING and _reason == REASON_HOST_AWAY and not platform_ui and not _host_id.is_empty() and not present.has(_host_id):
+		# Away while no one held the host role, and now gone: no session is
+		# running to say so (rule 6.role.1).
+		_remember_host_name(_host_id)
+		_end(END_HOST_LEFT)
 
 
 # --- state ---------------------------------------------------------------------
@@ -471,12 +486,15 @@ func _enter(new_state: String, new_reason: String) -> void:
 	_since_ms = _now_ms
 	_log("%s -> %s%s" % [old, new_state, " (%s)" % new_reason if not new_reason.is_empty() else ""])
 	state_changed.emit(new_state, new_reason)
+	if new_state == STATE_ENDED:
+		end_told.emit(new_reason)
 
 
 func _end(end: String) -> void:
 	if _state == STATE_ENDED:
 		return
 	_end_reason = end
+	ending.emit(end)
 	# The connection is over: a guest's unconfirmed state moves will never be
 	# sent (CouchSession.send_state). The rollback adapter has none.
 	if _session != null and _session.has_method("drop_unconfirmed_state"):
@@ -544,6 +562,16 @@ func _host_from_roster() -> String:
 ## or was away too long (platform decision 0096). Only once a guest's session
 ## has started and learned its host, so the first roster is never a move, and
 ## a host's own connection, which knows no other host, never reads one.
+## A guest whose host's row is in the roster while no one is named host.
+func _host_role_unheld() -> bool:
+	if _is_host or _host_id.is_empty() or not _host_from_roster().is_empty() or _left_game.has_left(_host_id):
+		return false
+	for row in _rows:
+		if _field(row, "user_id", "userId") == _host_id:
+			return true
+	return false
+
+
 func _host_moved() -> bool:
 	if _host_id.is_empty() or _state == STATE_ENDED:
 		return false

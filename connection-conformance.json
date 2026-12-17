@@ -1,5 +1,5 @@
 {
-  "contractVersion": 4,
+  "contractVersion": 5,
   "sdk": "couch-games-sdk-godot",
   "role": "reference",
   "guard": {

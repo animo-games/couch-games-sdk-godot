@@ -1242,6 +1242,47 @@ func _case_s3() -> void:
 	host.roster.set_players([_p("h", "guest", 0), _p("g1", "host", 1)])
 	host.session.evaluate(net.now)
 	_check(host.stopped == ["role-changed"], "S3 a role another player holds does (got %s)" % [host.stopped])
+	# Both sides read the role given to nobody: the guest stops host-left and
+	# follows the host again once the role is back, without losing a message.
+	for n in [1, 2]:
+		var both := _net(n)
+		var named := [_p("h", "host", 0), _p("g1", "guest", 1)]
+		both.boot(named)
+		both.advance(1000)
+		var g1 := both.side("g1")
+		var h := both.host()
+		_check(both.guest_input("g1", "a") and h.inputs_from("g1") == 1, "S3 %d: setup, the guest's input arrives" % n)
+		both.set_roster([_p("h", "", 0), _p("g1", "guest", 1)])
+		_check(g1.stopped == ["host-left"] and h.stopped.is_empty() and h.session.active, "S3 %d: the guest stops host-left, the host goes on (got %s %s)" % [n, g1.stopped, h.stopped])
+		both.set_roster(named)
+		both.advance(1000)
+		_check(g1.session.active and g1.started.size() == 2, "S3 %d: the guest follows the host again (got %s)" % [n, g1.events])
+		_check(both.guest_input("g1", "b") and h.inputs_from("g1") == 2 and h.rejects.is_empty(), "S3 %d: and the host takes what it sends (got %d, rejects %s)" % [n, h.inputs_from("g1"), h.rejects])
+	# Only the guest read it: its kept count is what the host goes on from.
+	var lone := _net(2)
+	var rows := [_p("h", "host", 0), _p("g1", "guest", 1)]
+	lone.boot(rows)
+	lone.advance(1000)
+	var guest := lone.side("g1")
+	lone.guest_input("g1", "a")
+	guest.roster.set_players([_p("h", "", 0), _p("g1", "guest", 1)])
+	guest.session.evaluate(lone.now)
+	guest.roster.set_players(rows)
+	guest.session.evaluate(lone.now)
+	lone.advance(1000)
+	_check(lone.guest_input("g1", "b") and lone.host().inputs_from("g1") == 2 and lone.host().rejects.is_empty(), "S3 a guest following the same host again keeps its count (got %s)" % [lone.host().rejects])
+	# Only the host read it: the guest's hello after its own restart is a fresh handshake.
+	lone = _net(2)
+	lone.boot(rows)
+	lone.advance(1000)
+	lone.guest_input("g1", "a")
+	lone.host().roster.set_players([_p("h", "", 0), _p("g1", "guest", 1)])
+	lone.host().session.evaluate(lone.now)
+	lone.host().roster.set_players(rows)
+	lone.host().session.evaluate(lone.now)
+	lone.restart("g1")
+	lone.advance(1000)
+	_check(lone.guest_input("g1", "b") and lone.host().inputs_from("g1") == 2, "S3 a host that saw no host named takes a restarted guest's counters (got %s)" % [lone.host().rejects])
 
 
 func _case_s4() -> void:
