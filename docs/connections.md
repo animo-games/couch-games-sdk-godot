@@ -162,10 +162,13 @@ What it does for you:
   changes the driver stops the session with `"role-changed"` and picks a
   transport again. `transport` and `session` are then new objects (and `null`
   while the pick runs); `connection` stays the same one. A host whose guests
-  have all left, and whom the platform gives no role, stays the host. Its guests
-  go on following it too, for as long as it is in the room and nobody else is
-  the host. Once the connection has ended, a new role starts nothing: call
-  `start()`.
+  have all left, and whom the platform gives no role, stays the host. While no
+  one holds the role, its guests are `reconnecting` (`host-away`): their
+  sessions stop `host-left`, intents are refused and state moves kept. When the
+  role is back on the same host they say hello again and resync, without
+  losing a message. If the host's row leaves or another player takes the role
+  instead, they end `host-left`. Once the connection has ended, a new role
+  starts nothing: call `start()`.
 - **Re-routes a dead WebRTC link.** When a guest's link can't be rebuilt or
   reconnected, the host ends the session with `"reroute"`, moves that guest to
   the tunnel and starts a new epoch in its next frame. Every guest resyncs
@@ -203,10 +206,12 @@ When the connection ends, the driver stops by itself, whatever ended it: the
 host left or the host role moved to another player (see
 [The host role moves](#the-host-role-moves)), a drop outlasted the hold, the
 world never arrived (see [The world](#the-world)), or your game called
-`connection.fail()` or `connection.close()`. At the next roster or frame the
-session stops with the connection's `end_reason` and the transport closes:
-nothing more is sent or delivered, and no session starts for a new host or a
-new role. The connection keeps its end, readable until the next `start()`.
+`connection.fail()` or `connection.close()`. The session halts the moment
+the connection ends, so nothing your `ended` handler does is sent. Once every
+handler of `ended` has run, you hear `session_stopped` with the connection's
+`end_reason`, and the transport closes: nothing more is sent or delivered, and
+no session starts for a new host or a new role. A `start()` from your `ended`
+handler begins right after that stop. The connection keeps its end, readable until the next `start()`.
 Show the end, then go back to your menu or call `start()` for a new match.
 
 ### The world
@@ -869,7 +874,7 @@ These tables are for games that read the session directly. With a
 | `link-reset`, `host-restarted`, `steam-link-gap`, `role-changed` (guest) | `reconnecting` with that reason. When the roster shows the host role moved, the connection ends `host-left` instead, whichever it hears first |
 | `link-rebuild` (`CouchRollbackAdapter`, both peers) | `reconnecting` with that reason |
 | `player-left` (`CouchRollbackAdapter`, both peers) | `ended` (`host-left` when the member who left is the host, on the web too; otherwise `player-left`) |
-| `host-left` (guest) | Web: `reconnecting` (`host-away`), unless the roster names a new host: then `ended` (`host-left`). Elsewhere: `ended` (`host-left`) |
+| `host-left` (guest) | `reconnecting` (`host-away`) while the host's row is in the roster and no one is named host, on any platform; `ended` (`host-left`) once that row leaves. Otherwise: web `reconnecting` (`host-away`), unless the roster names a new host: then `ended` (`host-left`). Elsewhere: `ended` (`host-left`) |
 | `roster-too-small` (guest) | Web: `reconnecting`. Elsewhere: `ended` (`connection-lost`) |
 | `roster-too-small`, `authorized-peer-left`, `reroute` (host) | Stays `live` |
 | `stopped` (the driver's own stop) | `ended` (`left`) |

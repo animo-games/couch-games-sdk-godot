@@ -89,9 +89,10 @@
 ## it as a guest again, it says hello until the host's next hello gives a slot.
 ##
 ## The host stays the host while the roster names no other (is_host_now): a
-## role taken back and given to nobody has not changed hands. Its guests go by
-## the same rule: they follow it while its row is in the roster and nobody else
-## holds the role, so both ends keep their counters.
+## role taken back and given to nobody has not changed hands. Its guests stop
+## host-left, since no host is named, and say hello again once one is. A guest
+## that follows the same host again keeps its counters, and a host that saw no
+## host named takes each guest's next hello as a fresh handshake.
 ##
 ## The world. Every snapshot is the host's whole world unless
 ## CouchSessionPolicy.is_world says which are. Held intents and state moves
@@ -262,6 +263,14 @@ var _peer_handshakes: Dictionary = {}
 ## the session, or let it go, meanwhile.
 var _stops := 0
 var _closed := false
+## Guest: its counters when it stopped host-left, and the host they were for.
+## A roster may name no host for a moment while that host goes on hosting
+## with its count of this guest: following it again, the guest counts on.
+var _kept_count: Dictionary = {}
+## Host: the roster named no host at the last evaluate (_note_hostless).
+var _hostless := false
+## A reason halt() stopped the session for, not told yet.
+var _halted := ""
 var _engaged: bool = false   # true from the moment a role is committed until stop()
 var _active: bool = false
 var _epoch: int = CouchEnvelope.UNKNOWN_EPOCH
@@ -424,6 +433,7 @@ func evaluate(now_ms: int) -> void:
 		if not _still(mark + 1):
 			return   # a handler has the last word
 
+	_note_hostless()
 	if i_am_host:
 		# A guest whose host went away keeps its state moves through that stop.
 		# If it is the host now, they were for a game that is over.
@@ -432,6 +442,22 @@ func evaluate(now_ms: int) -> void:
 		_evaluate_as_host(players)
 	else:
 		_evaluate_as_guest(now_ms, players)
+
+
+## Host: the roster names no host while this one goes on hosting
+## (is_host_now). Its guests read the same roster, stop host-left, and say hello
+## again once a host is named. So each is owed a fresh handshake, as after a
+## link reset: its next hello starts its counters over here, and until then
+## the host asks for it.
+func _note_hostless() -> void:
+	var hostless := _engaged and _is_host and _roster.get_host() == null
+	if hostless and not _hostless:
+		for id in _slots:
+			if id == _host_id:
+				continue
+			_peer_handshakes[id] = true
+			_last_hello_state_request_ms.erase(id)
+	_hostless = hostless
 
 
 ## Call every frame; drives the guest hello retry.
@@ -464,9 +490,33 @@ func poll(now_ms: int) -> void:
 
 func stop(reason: String) -> void:
 	if not _engaged:
+		# Halted earlier and not told yet: the stop is told now, with the
+		# halt's reason.
+		var halted := _halted
+		_halted = ""
+		if not halted.is_empty():
+			session_stopped.emit(halted)
 		return
+	halt(reason)
+	if _halted.is_empty():
+		return   # a handler of what the halt dropped stopped it again, and told it
+	_halted = ""
+	session_stopped.emit(reason)
+
+
+## Stops the session as stop() does, but tells session_stopped only at the next
+## stop(). The standard driver halts it the moment its connection ends, before
+## the game hears `ended`, so nothing the game does from there goes out.
+func halt(reason: String) -> void:
+	if not _engaged:
+		return
+	_halted = reason
+	var was_guest_of := "" if _is_host else _host_id
 	_engaged = false
 	_stops += 1
+	_hostless = false
+	_kept_count = {"host_id": was_guest_of, "out_seq": _out_seq} if reason == "host-left" and not was_guest_of.is_empty() else {}
+	_out_seq = {}
 	# A provider outage can invalidate the link and then clear membership.
 	# Keep its baseline barrier through re-entry so hello alone cannot unblock
 	# gameplay. Ordinary departures and voluntary stops clear the barrier.
@@ -480,7 +530,6 @@ func stop(reason: String) -> void:
 	_authorized_peer_id = ""
 	_host_id = ""
 	_peer_name = ""
-	_out_seq.clear()
 	_trackers.clear()
 	_slots.clear()
 	_next_hello_retry_ms = 0
@@ -489,7 +538,6 @@ func stop(reason: String) -> void:
 	_drop_held_intents(reason)
 	if not (reason in STATE_KEPT_STOPS):
 		_drop_state_moves(reason)
-	session_stopped.emit(reason)
 
 
 ## For a driver that lets go of this session: it starts nothing more, also when
@@ -790,11 +838,10 @@ func _evaluate_as_guest(now_ms: int, _players: Array) -> void:
 	var host_player: Variant = _roster.get_host()
 	var host_id := _field_string(host_player, "user_id") if host_player != null else ""
 
-	# A host role given to nobody has not changed hands (is_host_now). Stopping
-	# here would start this guest's counters over under a host that kept its
-	# own, which would take what it sends for duplicates.
-	var follows := host_id == _host_id if not host_id.is_empty() else _has_player(_roster.get_players(), _host_id)
-	if _engaged and not follows:
+	# A roster that names no host has none to follow: the guest stops, and says
+	# hello again once one is named. Its host, if it goes on hosting
+	# (is_host_now), takes that hello as a fresh handshake (_note_hostless).
+	if _engaged and (host_id.is_empty() or host_id != _host_id):
 		var mark := _stops
 		stop("host-left")
 		if not _still(mark + 1):
@@ -816,7 +863,10 @@ func _evaluate_as_guest(now_ms: int, _players: Array) -> void:
 		_drop_state_moves("host-changed")
 	_host_id = host_id
 	_epoch = CouchEnvelope.UNKNOWN_EPOCH
-	_out_seq.clear()
+	# The same host again, after a stop for a roster that named none: both
+	# sides keep counting.
+	_out_seq = _kept_count["out_seq"] if _kept_count.get("host_id", "") == host_id else {}
+	_kept_count = {}
 	_trackers.clear()
 	_is_host = false
 	_local_slot = SLOT_SPECTATOR

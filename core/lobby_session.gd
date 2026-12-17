@@ -205,7 +205,7 @@ func start(lobby: Object = null, transport_override: Object = null) -> void:
 	_generation += 1
 	if _ending or _session != null:
 		# The game hears the whole end first, then of the new match. A session
-		# whose connection has ended stops at the next poll.
+		# whose connection has ended stops once every ended handler has run.
 		var generation := _generation
 		await _end_told
 		if generation != _generation:
@@ -282,8 +282,9 @@ func stop() -> void:
 ## whatever ended it (the host left or the role moved, a hold that ran out, the
 ## world asks running out, the game's own fail() or close()). The session stops
 ## with the end's reason and its transport closes, and nothing runs until
-## start(). Read at each roster change and poll, never from inside the
-## connection's signal. True when it ended the session.
+## start(). Run once every handler of the connection's `ended` has run
+## (end_told), and again at each roster change and poll. True when it ended
+## the session.
 func _ended_under() -> bool:
 	if _session == null or _connection == null or _connection.state != CouchConnection.STATE_ENDED:
 		return false
@@ -299,13 +300,20 @@ func _shut_down(reason: String) -> void:
 	# keeps its end), lifts any pause and lets go of the lobby. Also with no
 	# session: between the two of a role change, the player is done all the same.
 	var connection := _connection
+	var run := _run
 	var session := _let_go()
 	var telling := _ending
 	_ending = true
-	if connection != null:
+	# An ended connection goes on reporting its players until the next start.
+	if connection != null and connection.state != CouchConnection.STATE_ENDED:
 		connection.close()
 	if session != null:
+		var stops := session._stops
 		session.stop(reason)
+		if session._stops == stops and not run.get("told", false):
+			# The session is telling a stop of its own right now: the game
+			# hears that one, with this reason.
+			run["tell"] = reason
 	_ending = telling
 	if not _ending:
 		_end_told.emit()
@@ -531,6 +539,11 @@ func _bind_connection(lobby: Object) -> void:
 	# bind() marks the session bound: the standard driver never warns.
 	_connection.bind(self, lobby)
 	_connection.state_changed.connect(func(_s, _r): _update_pause())
+	# The session stops once the game has heard the whole end (rule 3.9).
+	_connection.ending.connect(func(r):
+		if _session != null:
+			_session.halt(r))
+	_connection.end_told.connect(func(_r): _ended_under())
 	_connection.player_state_changed.connect(func(_u, _s): _update_pause())
 
 
@@ -601,7 +614,12 @@ func _on_session_stopped(reason: String, run: Dictionary) -> void:
 	var ran := is_same(_run, run)   # false while the driver lets go of it
 	_connection._on_session_stopped(reason)
 	if ran and not is_same(_run, run):
-		return   # a handler of the connection's state ended it, and the game was told so
+		# A handler of the connection's state let go of it. The game was told
+		# so, unless the connection's end did that from inside this stop.
+		if run.has("tell"):
+			session_stopped.emit(run["tell"])
+		return
+	run["told"] = true
 	session_stopped.emit(reason)
 
 
@@ -631,7 +649,7 @@ func _on_snapshot(wire: Dictionary, run: Dictionary) -> void:
 
 func _take_snapshot(kind: String, body: Dictionary, run: Dictionary) -> void:
 	if _connection.state == CouchConnection.STATE_ENDED:
-		return   # the match is over; its session stops at the next poll
+		return   # the match is over; its session stops once the end is told
 	if kind == FRAME_NONE:
 		# The host has no snapshot_provider: its game sends the world, if there
 		# is one. Nothing to ask for.
