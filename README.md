@@ -459,7 +459,8 @@ if CouchGames.lobby.is_host():
     ...
 ```
 
-Each `CouchLobbyPlayer` has `user_id`, `username`, `role` (`"host"`/`"guest"`),
+Each `CouchLobbyPlayer` has `user_id`, `username`, `role` (`"host"`/`"guest"`, or
+`""` while the platform names none, as for a solo player nobody has joined),
 `is_host`, `status` (`"lobby"`, `"playing"`, `"browsing"`, `"disconnected"`),
 `experience_id`, `controller_slot` (`-1` when unassigned) and `ping` (`-1` when
 unknown).

@@ -65,7 +65,7 @@ func get_host() -> CouchLobbyPlayer:
 func get_guests() -> Array[CouchLobbyPlayer]:
 	var guests: Array[CouchLobbyPlayer] = []
 	for player in _players:
-		if not player.is_host:
+		if player.role == "guest":
 			guests.append(player)
 	return guests
 

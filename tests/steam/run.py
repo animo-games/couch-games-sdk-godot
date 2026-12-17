@@ -61,6 +61,7 @@ renderer/rendering_method="gl_compatibility"
             ('netcode/fixtures/run_routed_session.gd', 'COUCH_ROUTED_SESSION_OK:', []),
             ('netcode/fixtures/run_intent_hold.gd', 'COUCH_INTENT_HOLD_OK:', []),
             ('netcode/fixtures/run_lobby_driver.gd', 'COUCH_LOBBY_DRIVER_OK:', []),
+            ('netcode/fixtures/run_connection_scenarios.gd', 'COUCH_CONNECTION_SCENARIOS_OK:', ['--scenarios=' + str(args.fixtures.resolve() / 'connection/scenarios.json')]),
             ('netcode/fixtures/run_rollback_adapter.gd', 'COUCH_ROLLBACK_ADAPTER_OK:', []),
             ('netcode/fixtures/run_state_moves.gd', 'COUCH_STATE_MOVES_OK:', []),
             ('netcode/fixtures/run_transport_faults.gd', 'total assertions: 0 failed', []),

@@ -272,8 +272,8 @@ procedure in `fixtures/steam/README.md` exercises the retained-local-match case.
 ([docs/connections.md](connections.md#couchlobbysession-the-standard-driver)).
 It picks the transport, owns `CouchSession` and a `CouchConnection`, polls
 them, re-evaluates on lobby and roster changes, and applies the baseline
-rules: the host answers each guest hello with a snapshot and publishes one
-when its own session starts. On Steam it always uses the lobby wire (Steam's
+rules: the host answers each guest hello with the whole world, to that guest
+alone, and sends it to everyone when its own session starts. On Steam it always uses the lobby wire (Steam's
 own networking), even though its default preference is routed. Games that
 need finer control keep using `CouchSession` directly.
 
