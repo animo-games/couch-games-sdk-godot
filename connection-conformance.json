@@ -1,7 +1,33 @@
 {
-  "contractVersion": 3,
+  "contractVersion": 4,
   "sdk": "couch-games-sdk-godot",
   "role": "reference",
+  "guard": {
+    "pin": {
+      "file": "tests/steam/dependency-lock.json",
+      "key": "fixtures.commit"
+    },
+    "contract": {
+      "connection/manifest.json": "tests/steam/corpus.zip",
+      "connection/scenarios.json": "tests/steam/corpus.zip"
+    },
+    "sources": [
+      "core/lobby_session.gd",
+      "lobby/*.gd",
+      "netcode/connection.gd",
+      "netcode/connection_overlay.gd",
+      "netcode/couch_session.gd",
+      "netcode/envelope.gd",
+      "netcode/left_game.gd",
+      "netcode/lobby_transport.gd",
+      "netcode/rollback_adapter.gd",
+      "netcode/routed_transport.gd",
+      "netcode/session_policy.gd",
+      "netcode/star_transport.gd",
+      "netcode/transport.gd",
+      "core/session_transport.gd"
+    ]
+  },
   "gates": {
     "G12": "netcode/fixtures/run_routed_session.gd",
     "G13": "netcode/fixtures/run_session_players.gd",
@@ -126,6 +152,14 @@
     "limits.defaultMaxInputPlayers": {
       "file": "netcode/session_policy.gd",
       "pattern": "var max_input_players: int = ([0-9_]+)"
+    },
+    "timingsMs.worldAskFirst": {
+      "file": "core/lobby_session.gd",
+      "const": "BASELINE_ASK_FIRST_MS"
+    },
+    "limits.worldAskLimit": {
+      "file": "core/lobby_session.gd",
+      "const": "BASELINE_ASK_LIMIT"
     }
   },
   "unmapped": {
@@ -162,7 +196,8 @@
       "status": "built",
       "tests": [
         "G20.C2",
-        "G23.A1"
+        "G23.A1",
+        "G22.D14"
       ]
     },
     "3.3": {
@@ -205,7 +240,8 @@
     "3.5": {
       "status": "partial",
       "tests": [
-        "G20.C6"
+        "G20.C6",
+        "G22.D22"
       ],
       "today": "Only where the backend reports its lobby connection, which is Steam. On the web nothing reports it, so a dropped guest stays live until the host's resync after it is back."
     },
@@ -228,6 +264,15 @@
         "G20.C1",
         "G20.C3",
         "G20.C8"
+      ]
+    },
+    "3.9": {
+      "status": "built",
+      "tests": [
+        "G22.D12",
+        "G22.D18",
+        "G22.D20",
+        "G22.D21"
       ]
     },
     "4.1": {
@@ -294,12 +339,15 @@
       "status": "built",
       "tests": [
         "G13.R3",
-        "G19.B"
+        "G19.B",
+        "G22.D16"
       ]
     },
     "6.reconnect.3": {
       "status": "built",
-      "tests": []
+      "tests": [
+        "G22.D16"
+      ]
     },
     "6.reconnect.4": {
       "status": "built",
@@ -311,6 +359,20 @@
       "status": "built",
       "tests": [
         "G13.R1"
+      ]
+    },
+    "6.world.1": {
+      "status": "built",
+      "tests": [
+        "G22.D14",
+        "G13.S5"
+      ]
+    },
+    "6.world.2": {
+      "status": "built",
+      "tests": [
+        "G22.D15",
+        "G22.D16"
       ]
     },
     "6.moves.1": {
@@ -368,7 +430,8 @@
     "6.slots.1": {
       "status": "built",
       "tests": [
-        "G13.M"
+        "G13.M",
+        "G13.S1"
       ]
     },
     "6.slots.2": {
@@ -376,7 +439,29 @@
       "tests": [
         "G13.M",
         "G13.M8",
-        "G22.D6"
+        "G22.D6",
+        "G13.S1"
+      ]
+    },
+    "6.slots.3": {
+      "status": "built",
+      "tests": [
+        "G13.S2"
+      ]
+    },
+    "6.role.1": {
+      "status": "built",
+      "tests": [
+        "G13.S3",
+        "G22.D17"
+      ]
+    },
+    "6.role.2": {
+      "status": "built",
+      "tests": [
+        "G22.D17",
+        "G22.D18",
+        "G22.D19"
       ]
     },
     "6.routing.1": {
@@ -433,6 +518,11 @@
         "G22.D7"
       ]
     },
+    "6.no-player-left": {
+      "status": "built",
+      "tests": [],
+      "note": "Not gated: only CouchRollbackAdapter ends player-left."
+    },
     "7.states": {
       "status": "built",
       "tests": [
@@ -465,11 +555,6 @@
       "tests": [
         "G23.A9"
       ]
-    },
-    "6.no-player-left": {
-      "status": "built",
-      "tests": [],
-      "note": "Not gated: only CouchRollbackAdapter ends player-left."
     },
     "7.gone": {
       "status": "built",

@@ -49,6 +49,12 @@ func _run() -> void:
 	while received.size() < 2 and Time.get_ticks_msec() < deadline:
 		await process_frame
 	check(received.size() == 2 and received[1][0] == "targeted", "relay intersecting targets preserved")
+	# The platform names no role for a solo launch nobody has joined.
+	for raw in [{"userId": "u"}, {"userId": "u", "role": null}]:
+		var solo := CouchLobbyPlayer.from_dict(raw)
+		check(solo.role == "" and not solo.is_host and solo.to_dict()["role"] == null, "a player with no role is neither host nor guest")
+	guest_lobby._players.append(CouchLobbyPlayer.from_dict({"userId": "u"}))
+	check(guest_lobby.get_guests().size() == 1, "get_guests() leaves out a player with no role")
 	guest_lobby.free()
 	guest.free()
 	host_lobby.free()

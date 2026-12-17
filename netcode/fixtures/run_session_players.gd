@@ -52,6 +52,16 @@
 ## host's row, so a guest doesn't stop "host-left" when the host's row reads
 ## "lobby", and a guest's row still settles at the host.
 ##
+## Cases S1-S5: only a guest holds a slot, and the host stays the host. S1 a
+## player the roster keeps but gives no role loses its slot: legacy stops
+## "authorized-peer-left" and pins the next guest, multi frees it without a
+## stop. S2 the guest reads that off its own roster, when the host says nothing
+## too: a late hello doesn't give the slot back, nor does being listed again
+## until the host's next hello, which it asks for. S3 a host whose role is given
+## to nobody stays the host; "role-changed" when another player holds it. S4
+## hello_again() and send_snapshot_to(). S5 CouchSessionPolicy.is_world: held
+## intents and state moves wait for a world, other snapshots are delivered.
+##
 ## HARNESS. Entirely synchronous: no WebRTC, no await, no real clock. Each
 ## participant (`_Side`) is a CouchScriptedRoster + CouchScriptedTransport + a
 ## real CouchSession, with every signal recorded in order. `_Net` wires them
@@ -384,6 +394,11 @@ func _run() -> void:
 	_case_q4()
 	_case_q5()
 	_case_q6()
+	_case_s1()
+	_case_s2()
+	_case_s3()
+	_case_s4()
+	_case_s5()
 
 	print("")
 	if failures > 0:
@@ -1119,3 +1134,164 @@ func _case_q6() -> void:
 	net.set_roster([_ps("h", "host", 0, "playing"), _ps("g1", "guest", 1, "lobby")])
 	net.advance(CouchLeftGame.SETTLE_MS)
 	_check(_slice(host.events, mark) == ["stopped:authorized-peer-left"], "Q6: a guest who left the game still settles at the host (got %s)" % [_slice(host.events, mark)])
+
+
+# --- S: only a guest holds a slot; the host stays the host ----------------------
+
+
+func _case_s1() -> void:
+	print("S1: a player with no role any more holds no slot")
+	var h := _p("h", "host", 0)
+	var all := [h, _p("g1", "guest", 1), _p("g2", "guest", 2)]
+	var demoted := [h, _p("g1", "", 1), _p("g2", "guest", 2)]
+	var one := _net(1)
+	one.boot(all)
+	one.advance(1000)
+	one.set_roster(demoted)
+	one.advance(1000)
+	_check(one.host().stopped == ["authorized-peer-left"], "S1 legacy: the host stops authorized-peer-left (got %s)" % [one.host().stopped])
+	_check(one.host().session.authorized_peer_id == "g2" and one.host().session.slots == {"h": 0, "g1": -1, "g2": 1}, "S1 legacy: and pins the next guest (got %s)" % one.host().session.slots)
+	one.inject(CouchEnvelope.KIND_INTENT, "g1")
+	_check(one.host().rejects_of("g1", "unauthorized-sender") == 1, "S1 legacy: the host takes nothing more from it")
+	var many := _net(2)
+	many.boot(all)
+	many.advance(1000)
+	var epoch := many.host().session.epoch
+	var mark := many.host().events.size()
+	many.set_roster(demoted)
+	many.advance(1000)
+	_check(_slice(many.host().events, mark) == ["left:g1:1"] and many.host().session.slots == {"h": 0, "g1": -1, "g2": 2}, "S1 multi: its slot is freed without a stop (got %s)" % [_slice(many.host().events, mark)])
+	_check(many.side("g1").session.local_slot == -1 and not many.guest_input("g1", "x"), "S1 multi: it is a spectator")
+	many.inject(CouchEnvelope.KIND_INPUT, "g1")
+	_check(many.host().rejects_of("g1", "unauthorized-sender") == 1 and many.host().inputs_from("g1") == 0, "S1 multi: the host takes nothing more from it")
+	many.set_roster(all)
+	many.advance(1000)
+	_check(_slice(many.host().events, mark) == ["left:g1:1", "joined:g1:1"] and many.host().session.epoch == epoch and many.side("g1").session.local_slot == 1, "S1 multi: a guest again, it takes the slot under the same epoch (got %s)" % [_slice(many.host().events, mark)])
+	var two := _net(2)
+	two.boot(all)
+	two.advance(1000)
+	two.host().session.player_left.connect(func(_id: String, _slot: int) -> void: two.host().session.stop("stopped"))
+	two.set_roster([h, _p("g1", "", 1), _p("g2", "", 2)])
+	_check(two.host().stopped == ["stopped"] and two.host().session.slots.is_empty(), "S1 multi: a handler that stops the session as two slots go stops it cleanly (got %s)" % two.host().session.slots)
+	var closed := _net(1)
+	closed.boot(all)
+	closed.advance(1000)
+	closed.host().session.session_stopped.connect(func(_reason: String) -> void: closed.host().session.close())
+	closed.set_roster(demoted)
+	closed.advance(1000)
+	closed.host().session.evaluate(99_000)
+	_check(closed.host().stopped == ["authorized-peer-left"] and not closed.host().session.active, "S1 legacy: a session let go as its guest goes starts none for the next guest")
+	var gone := _net(2)
+	gone.boot([h])
+	gone.host().session.player_joined.connect(func(_id: String, _slot: int) -> void: gone.host().session.stop("stopped"))
+	gone.set_roster(all)
+	_check(gone.host().stopped == ["stopped"] and gone.host().session.slots.is_empty(), "S1 multi: and one that stops it as the first player joins (got %s)" % [gone.host().stopped])
+
+
+func _case_s2() -> void:
+	print("S2: a guest reads the loss of its slot off its own roster")
+	var h := _p("h", "host", 0)
+	var net := _net(2)
+	net.boot([h, _p("g1", "guest", 1)])
+	net.advance(1000)
+	var g1 := net.side("g1")
+	var dropped: Array = []
+	g1.session.state_moves_dropped.connect(func(count: int, reason: String) -> void: dropped.append([count, reason]))
+	g1.session.send_state("cell", 1)
+	g1.transport.reset_log()   # the host never gets it, so it stays unconfirmed
+	var epoch := net.host().session.epoch
+	# Only g1's roster changes: the host says nothing.
+	g1.roster.set_players([h, _p("g1", "", 1)])
+	g1.session.evaluate(net.now)
+	_check(g1.session.local_slot == -1 and g1.slot_changes == [{"old": 1, "new": -1}], "S2 its slot goes without a word from the host (got %s)" % [g1.slot_changes])
+	_check(dropped == [[1, "slot-lost"]] and not g1.session.send_state("k", 1), "S2 its state moves go with the slot (got %s)" % [dropped])
+	net.advance(1000)
+	_check(g1.transport.sends.is_empty() and net.host().hellos.size() == 1, "S2 it asks nothing while it is no guest (host heard %d hellos)" % net.host().hellos.size())
+	g1.transport.deliver(CouchEnvelope.make(CouchEnvelope.KIND_HELLO, epoch, 50, {"role": "host", "slots": {"h": 0, "g1": 1}, "name": "H"}), "h")
+	_check(g1.session.local_slot == -1, "S2 a hello that gives it a slot meanwhile is not taken")
+	g1.roster.set_players([h, _p("g1", "guest", 1)])
+	g1.session.evaluate(net.now)
+	_check(g1.session.local_slot == -1, "S2 nor is the slot back when its roster lists it again")
+	g1.transport.deliver(CouchEnvelope.make(CouchEnvelope.KIND_HELLO, epoch, 51, {"role": "host", "slots": {"h": 0, "g1": 1}, "name": "H"}), "h")
+	_check(g1.session.local_slot == 1 and net.host().session.epoch == epoch, "S2 the host's next hello gives it")
+	# And it asks for that hello itself.
+	g1.roster.set_players([h, _p("g1", "", 1)])
+	g1.session.evaluate(net.now)
+	g1.roster.set_players([h, _p("g1", "guest", 1)])
+	g1.session.evaluate(net.now)
+	var heard := net.host().hellos.size()
+	for i in 4:
+		net.now += 250
+		g1.session.poll(net.now)
+	var asked := g1.transport.sends.filter(func(e): return e["kind"] == CouchEnvelope.KIND_HELLO).size()
+	_check(asked == 2, "S2 listed again, it says hello every 500 ms (got %d in 1 s)" % asked)
+	g1.transport.reset_log()
+	_check(net.host().hellos.size() == heard, "S2 setup: the host heard none of them")
+
+
+func _case_s3() -> void:
+	print("S3: the host stays the host while the roster names no other")
+	var net := _net(2)
+	net.boot([_p("h", "host", 0), _p("g1", "guest", 1)])
+	net.advance(1000)
+	var epoch := net.host().session.epoch
+	var host := net.host()
+	host.roster.set_players([_p("h", "", 0), _p("g1", "guest", 1)])
+	host.session.evaluate(net.now)
+	_check(host.session.active and host.session.is_host and host.session.epoch == epoch and host.stopped.is_empty(), "S3 a role given to nobody changes nothing (got %s)" % [host.stopped])
+	host.roster.set_players([_p("h", "guest", 0), _p("g1", "host", 1)])
+	host.session.evaluate(net.now)
+	_check(host.stopped == ["role-changed"], "S3 a role another player holds does (got %s)" % [host.stopped])
+
+
+func _case_s4() -> void:
+	print("S4: hello_again() and send_snapshot_to()")
+	var net := _net(2)
+	net.boot([_p("h", "host", 0), _p("g1", "guest", 1), _p("g2", "guest", 2)])
+	net.advance(1000)
+	var g1 := net.side("g1")
+	var g2 := net.side("g2")
+	var got := {"g1": [], "g2": []}
+	for id in got:
+		net.side(id).session.snapshot_received.connect(func(body: Dictionary) -> void: got[id].append(body["n"]))
+	var heard := net.host().hellos.size()
+	var gaps := g2.session.gap_count
+	_check(g1.session.hello_again() and not net.host().session.hello_again(), "S4 a running guest can say hello again, a host can't")
+	net.pump("s4")
+	_check(net.host().hellos.size() == heard + 1, "S4 the host hears it")
+	_check(net.host().session.send_snapshot_to("g1", {"n": 1}) and not g1.session.send_snapshot_to("h", {"n": 1}), "S4 a host can send one player a snapshot, a guest can't")
+	net.host().session.broadcast_snapshot({"n": 2})
+	net.pump("s4")
+	_check(got == {"g1": [1, 2], "g2": [2]}, "S4 only that player gets it (got %s)" % got)
+	_check(g2.session.gap_count == gaps and g2.rejects.is_empty(), "S4 the hole in the others' numbering is no fault")
+	g1.session.stop("stopped")
+	_check(not g1.session.hello_again(), "S4 a stopped guest says nothing")
+
+
+func _case_s5() -> void:
+	print("S5: is_world says which snapshots are the world")
+	var h := _p("h", "host", 0)
+	var roster := CouchScriptedRoster.new("g1", [h, _p("g1", "guest", 1)])
+	var transport := CouchScriptedTransport.new()
+	var policy := CouchSessionPolicy.new()
+	policy.is_world = func(body: Dictionary) -> bool: return body.get("w", false)
+	var session := CouchSession.new(roster, transport, policy)
+	var got: Array = []
+	session.snapshot_received.connect(func(body: Dictionary) -> void: got.append(body["n"]))
+	var hello := func(seq: int, reconnect: bool) -> void:
+		transport.deliver(CouchEnvelope.make(CouchEnvelope.KIND_HELLO, 7, seq, {"role": "host", "slots": {"h": 0, "g1": 1}, "name": "H", "reconnect": reconnect}), "h")
+	var sent := func(kind: String) -> int: return transport.sends.filter(func(e): return e["kind"] == kind).size()
+	session.evaluate(1000)
+	hello.call(1, false)
+	session.send_state("cell", 1)
+	transport.deliver(CouchEnvelope.make(CouchEnvelope.KIND_SNAPSHOT, 7, 1, {"n": 1}), "h")
+	_check(got == [1] and sent.call(CouchEnvelope.KIND_STATE) == 0, "S5 a snapshot that is no world is delivered and releases no state move")
+	transport.deliver(CouchEnvelope.make(CouchEnvelope.KIND_SNAPSHOT, 7, 2, {"n": 2, "w": true}), "h")
+	_check(got == [1, 2] and sent.call(CouchEnvelope.KIND_STATE) == 1, "S5 a world does")
+	hello.call(2, true)
+	session.send_intent({"n": 1})
+	transport.deliver(CouchEnvelope.make(CouchEnvelope.KIND_SNAPSHOT, 7, 3, {"n": 3}), "h")
+	_check(sent.call(CouchEnvelope.KIND_INTENT) == 0, "S5 nor a held intent")
+	_check(not session.send_input({}), "S5 nor does it open the session to input")
+	transport.deliver(CouchEnvelope.make(CouchEnvelope.KIND_SNAPSHOT, 7, 4, {"n": 4, "w": true}), "h")
+	_check(sent.call(CouchEnvelope.KIND_INTENT) == 1, "S5 until the world")

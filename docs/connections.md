@@ -153,8 +153,19 @@ What it does for you:
 - **Waits for routes before the session starts.** The first `evaluate()` is
   held until every guest has its route, or `ready_timeout_ms` (5 s), because a
   guest that misses the start still gets in through its hello retry.
-- **Answers every guest hello with a full snapshot** from `snapshot_provider`,
-  and publishes one when the host's session starts.
+- **Sends the world.** The host answers every guest hello with the whole world
+  from `snapshot_provider`, to that guest alone, and sends it to everyone when
+  its own session starts. A guest is `syncing` until it has it, and asks again
+  if it doesn't come. See [The world](#the-world).
+- **Follows the host role.** A solo player has no role until a guest joins and
+  makes it the host. The WebRTC transports are made for one role, so when it
+  changes the driver stops the session with `"role-changed"` and picks a
+  transport again. `transport` and `session` are then new objects (and `null`
+  while the pick runs); `connection` stays the same one. A host whose guests
+  have all left, and whom the platform gives no role, stays the host. Its guests
+  go on following it too, for as long as it is in the room and nobody else is
+  the host. Once the connection has ended, a new role starts nothing: call
+  `start()`.
 - **Re-routes a dead WebRTC link.** When a guest's link can't be rebuilt or
   reconnected, the host ends the session with `"reroute"`, moves that guest to
   the tunnel and starts a new epoch in its next frame. Every guest resyncs
@@ -188,13 +199,50 @@ For an error that starts with `webrtc-blocked:`,
 `left` and stays readable until the next `start()`. Leaving the tree calls
 `stop()` for you.
 
-When the connection ends `host-left` (the host left, or the host role moved to
-another player: see [The host role moves](#the-host-role-moves)), the driver
-stops by itself, at the next roster or frame: the session stops with
-`"host-left"` and the transport closes, so no session starts under the new
-host. The connection keeps its `host-left` end, readable until the next
-`start()`. Show the end, then go back to your menu or call `start()` for a new
-match. Other ends leave the driver running, as before.
+When the connection ends, the driver stops by itself, whatever ended it: the
+host left or the host role moved to another player (see
+[The host role moves](#the-host-role-moves)), a drop outlasted the hold, the
+world never arrived (see [The world](#the-world)), or your game called
+`connection.fail()` or `connection.close()`. At the next roster or frame the
+session stops with the connection's `end_reason` and the transport closes:
+nothing more is sent or delivered, and no session starts for a new host or a
+new role. The connection keeps its end, readable until the next `start()`.
+Show the end, then go back to your menu or call `start()` for a new match.
+
+### The world
+
+The driver marks what it sends, so a guest can tell the whole world from a
+change to it:
+
+| The host sends | With a `snapshot_provider` | Without one |
+|---|---|---|
+| The answer to a hello, and at its session's start | The world | "No world here": the guest stops asking and stays `syncing` |
+| `send_snapshot(body)` | A change. It may be a part of the world | The world. Send all of it every time |
+
+- **Nothing is delivered before the world.** A guest drops changes until it has
+  the world of its session, so `snapshot_received` starts with a whole one
+  after every start and resync. Held intents wait for it too, and so do state
+  moves: after a link reset for as long as it takes, after a start for 2
+  seconds at most (see [State moves](#state-moves)).
+- **The world can beat the hello** that starts the guest's session, because
+  WebRTC sends them on different channels. The driver keeps it and delivers it
+  right after `session_started`.
+- **A guest without the world asks again** 0.5, 1.5, 3.5, 7.5, 15.5 and 31.5
+  seconds after its session starts. 63.5 seconds after the start it gives up:
+  the connection ends `connection-lost`, and the session with it. Call
+  `start()` for a new match.
+- **With one input slot, a spectator** can't ask, because the host takes no
+  hello from it unless its link was reset, when the host asks for one. If it
+  misses the world it was sent, it ends `connection-lost` the same way.
+- **You can call `start()` from a handler of an end** (the connection's
+  `ended`, or `session_stopped`). The new match begins once your game has been
+  told all of that end, so the old match's `session_stopped` always comes
+  before the new one's `session_started`.
+
+`snapshot_received` carries your body, without the mark. A hand-wired
+`CouchSession` has no marks: every snapshot counts as the world, unless you set
+`CouchSessionPolicy.is_world`. Every player in a match needs the same version
+of the SDK, as before.
 
 ### Pausing when a player drops
 
@@ -725,8 +773,8 @@ to its sender once your `state_received` handlers have run.
   world after every (re)start, the first one included. `CouchLobbySession`
   sends it for you from `snapshot_provider`. A hand-wired host must call
   `broadcast_snapshot` when `hello_received` fires, even with nothing in it.
-  If the world after a session start never arrives (WebRTC sends snapshots
-  without retrying them), the moves go anyway after 2 seconds. After a link
+  If the world after a session start is late (WebRTC sends snapshots without
+  retrying them), the moves go anyway after 2 seconds. After a link
   reset the session sends nothing until a world arrives, and state moves wait
   with it.
 - **Another player set the same key:** call `cancel_state(key)` when you apply
@@ -825,7 +873,7 @@ These tables are for games that read the session directly. With a
 | `roster-too-small` (guest) | Web: `reconnecting`. Elsewhere: `ended` (`connection-lost`) |
 | `roster-too-small`, `authorized-peer-left`, `reroute` (host) | Stays `live` |
 | `stopped` (the driver's own stop) | `ended` (`left`) |
-| `lobby-unavailable`, anything else | `ended` (`connection-lost`) |
+| `lobby-unavailable`, anything else | `ended` (`connection-lost`). `lobby-unavailable` while the lobby is reconnecting (Steam) stays `reconnecting` (`own-connection`): the session starts again once it is back |
 
 The lobby's own states (Steam) count too: `reconnecting` is `reconnecting`
 (`own-connection`), `failed` ends `connection-lost`, `leaving` ends `left`, and
@@ -838,11 +886,12 @@ The lobby's own states (Steam) count too: `reconnecting` is `reconnecting`
 | `link-reset` | Guest only: the host asked for a resync after a reconnect or restart | Keep the world; a snapshot follows |
 | `host-restarted` | Guest only: the host came back with a new epoch | Keep the scene; the new session's snapshot replaces the world |
 | `steam-link-gap` | Guest only, Steam: the Steam link broke | As `link-reset` |
-| `host-left` | Guest: the host is no longer in the roster, or another player is host now. Also `CouchLobbySession`'s own stop after its connection ended `host-left` | On the web while still running and no one else is host, the host is away (see above); otherwise end the match |
-| `authorized-peer-left` | Host, one input slot: the guest who held it left | A new session starts if another guest can take it |
+| `host-left` | Guest: the host is no longer in the roster, or another player is host now. Also `CouchLobbySession`'s own stop after its connection ended so | On the web while still running and no one else is host, the host is away (see above); otherwise end the match |
+| `authorized-peer-left` | Host, one input slot: the guest who held it left, or the roster no longer calls it a guest | A new session starts if another guest can take it |
 | `roster-too-small` | Fewer than two players are left | Drop-in: keep the world and wait; otherwise end the match |
-| `role-changed` | This client's host/guest role changed | When this player became host because the host role moved, the match is over: its connection ends `host-left` (see [The host role moves](#the-host-role-moves)). Otherwise rebuild from the new session |
-| `lobby-unavailable` | The lobby went away | End the match |
+| `role-changed` | This client's host/guest role changed | When this player became host because the host role moved, the match is over: its connection ends `host-left` (see [The host role moves](#the-host-role-moves)). Otherwise rebuild from the new session, which `CouchLobbySession` starts for you |
+| `connection-lost`, `reconnect-timed-out`, `left`, `player-left` | `CouchLobbySession`: its connection ended with that reason, and the session ends with it | End the match |
+| `lobby-unavailable` | The lobby went away | On Steam while the connection is `reconnecting` (`own-connection`), keep the world: a new session follows. Otherwise end the match |
 
 ### Held intents dropped (`held_intents_dropped(count, reason)`)
 

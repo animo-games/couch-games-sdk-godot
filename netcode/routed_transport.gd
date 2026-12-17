@@ -152,6 +152,13 @@ func _init(lobby: Object, tunnel: Object, star: Object = null, options: Dictiona
 	_on_players(lobby.get_players())
 
 
+## Whether this transport and its star were made for that role. Both read the
+## role once and keep it for life: the routes one hands out, the links the
+## other offers.
+func made_for(as_host: bool) -> bool:
+	return _is_host == as_host and (_star == null or not _star.has_method("made_for") or bool(_star.made_for(as_host)))
+
+
 # --- CouchTransport --------------------------------------------------------------
 
 func send_to_authority(envelope: Dictionary) -> bool:

@@ -3,9 +3,21 @@
 ## Picks the transport (WebRTC per guest, the lobby tunnel where WebRTC doesn't
 ## work), owns the CouchSession and a CouchConnection, polls them, re-evaluates
 ## on lobby changes and applies the baseline rules: a host answers each guest
-## hello with a snapshot, and publishes one when its own session starts, so a
-## guest that started first does not wait forever. CouchSession stays public for
-## games that need finer control.
+## hello with the whole world, to that guest alone, and sends it to everyone
+## when its own session starts. CouchSession stays public for games that need
+## finer control.
+##
+## The world is marked. On the wire a snapshot's body is the driver's own frame
+## around the game's: {"couch": "world", "body": ...} for the whole world (from
+## snapshot_provider, or every send_snapshot() of a host that has none),
+## {"couch": "update", "body": ...} for what the game sends beside its
+## snapshot_provider, {"couch": "none"} from a host with no snapshot_provider
+## where the world would be. A guest is `syncing` until a world of its
+## session's epoch arrives. Until then nothing is delivered, and it asks by
+## saying hello again, BASELINE_ASK_LIMIT times, each wait twice the last; then
+## the connection ends connection-lost and the session stops. The hello and the
+## world travel apart (on the star, on different channels), so a world that
+## arrives first is kept for the hello of its epoch.
 ##
 ##   var net := CouchLobbySession.new()
 ##   net.snapshot_provider = func(): return {"revision": _revision, "board": _board}
@@ -28,6 +40,12 @@
 ##     host-left (the host left, or the host role moved: contract rule 3.4c)
 ##     the driver stops its session ("host-left") and transport, so no session
 ##     runs under a new host;
+##   - the role: the WebRTC transports are made for the role the lobby gives
+##     this player. When it changes (a solo player a guest joins becomes the
+##     host), the driver stops the session "role-changed" and picks again, with
+##     the same connection. `transport` and `session` are then new objects, and
+##     null while the pick runs. Once the connection has ended, a new role
+##     starts nothing;
 ##   - drop_in and pause_on_drop, below.
 ##
 ## Time: in the tree, _process calls poll(Time.get_ticks_msec()), also while
@@ -75,9 +93,21 @@ signal pause_changed(paused: bool, reason: String)
 const PAUSE_RECONNECTING := "reconnecting"
 const PAUSE_PLAYER_AWAY := "player-away"
 const DEFAULT_READY_TIMEOUT_MS := 5000
+## Guest with no world for its session: the first wait before it asks the host
+## again, and how many times it asks. Each wait is twice the last, so it asks
+## 0.5, 1.5, 3.5, 7.5, 15.5 and 31.5 s after the start and gives up at 63.5 s.
+const BASELINE_ASK_FIRST_MS := 500
+const BASELINE_ASK_LIMIT := 6
+
+const FRAME := "couch"
+const FRAME_WORLD := "world"
+const FRAME_UPDATE := "update"
+const FRAME_NONE := "none"
 
 ## Host only. Returns the full authoritative state, as a Dictionary, that is sent
-## to each guest on hello, on host session start and after recovery.
+## to each guest on hello, on host session start and after recovery. Without
+## one, every send_snapshot() must be the whole world, and guests are `syncing`
+## until the game sends it.
 var snapshot_provider: Callable
 
 # --- set before start() --------------------------------------------------------
@@ -140,7 +170,18 @@ var _polled := false
 var _paused := false
 var _pause_reason := ""
 var _warned_no_provider := false
-var _host_left := false       # the connection ended host-left: shut down
+var _picking_again := false   # the pick that runs is for a role change
+var _pick_out := false        # a transport is being picked, also one no longer wanted
+var _ending := false          # the game is being told of an end
+signal _pick_back
+signal _end_told
+var _role_kept := false       # the transport was picked for a role and keeps it
+var _as_host := false         # ...this one
+## What belongs to one bound session, so a handler that starts the next one
+## can't mix them up: {syncing, asks, ask_at_ms, quiet, early_epoch, early}.
+## `syncing`: a guest with no world of its epoch. `quiet`: nothing more to ask.
+## `early`: the world that arrived before its epoch's hello, or null.
+var _run: Dictionary = {}
 
 
 ## Begin driving a session over `lobby`, defaulting to the CouchGames autoload's
@@ -148,7 +189,10 @@ var _host_left := false       # the connection ended host-left: shut down
 ## picking one. Does nothing if already started or starting. A coroutine: the
 ## pick may join signaling and run the WebRTC probe first.
 func start(lobby: Object = null, transport_override: Object = null) -> void:
-	if _session != null or _starting:
+	# A pick for a role change whose connection has ended starts nothing: this
+	# start takes its place.
+	var over := _connection != null and _connection.state == CouchConnection.STATE_ENDED
+	if (_session != null and not over) or (_starting and not (_picking_again and over)):
 		return
 	var sdk := _sdk()
 	if lobby == null and sdk != null:
@@ -156,59 +200,160 @@ func start(lobby: Object = null, transport_override: Object = null) -> void:
 	if lobby == null:
 		push_error("CouchLobbySession: no lobby to drive")
 		return
-	var picked_transport := transport_override
-	var kind := "injected"
-	if picked_transport == null:
-		_starting = true
+	# Also from a session_stopped handler of a role change: this start has the
+	# last word over the pick that would have followed.
+	_generation += 1
+	if _ending or _session != null:
+		# The game hears the whole end first, then of the new match. A session
+		# whose connection has ended stops at the next poll.
 		var generation := _generation
-		var webrtc: Variant = sdk.get("webrtc") if sdk != null else null
-		var picked: Dictionary = await CouchSessionTransport.pick(lobby, webrtc, prefer, probe_timeout_ms, require_datagram)
+		await _end_told
+		if generation != _generation:
+			if transport_override != null and transport_override.has_method("close"):
+				transport_override.close()
+			return
+	if transport_override != null:
+		_starting = false
+		_bind(lobby, transport_override, "injected", false)
+		return
+	await _pick(lobby, false)
+
+
+## Picks a transport for the role the lobby gives this player and binds a
+## session to it. `again`: a role change; the connection goes on.
+func _pick(lobby: Object, again: bool) -> void:
+	_starting = true
+	_picking_again = again
+	var generation := _generation
+	# One pick at a time: a star that closes leaves WebRTC signaling, which the
+	# next pick's star shares.
+	while _pick_out:
+		await _pick_back
+		if generation != _generation:
+			return
+	while true:
+		var as_host := bool(lobby.is_host())
+		_pick_out = true
+		var picked: Dictionary = await _pick_transport(lobby)
+		_pick_out = false
 		if generation != _generation:
 			if picked.transport != null:
 				picked.transport.close()
+			_pick_back.emit()
 			return
-		_starting = false
+		# Over while it was being picked: a role change starts no new match.
+		if again and _connection.state == CouchConnection.STATE_ENDED:
+			_starting = false
+			if picked.transport != null:
+				picked.transport.close()
+			return
+		# The role moved meanwhile: what was picked is for the old one. The
+		# transports read the role themselves, some time during the pick.
+		var role := bool(lobby.is_host())
 		if picked.transport == null:
+			if role != as_host:
+				continue
+			_starting = false
 			transport_refused.emit(str(picked.error))
 			return
-		picked_transport = picked.transport
-		kind = str(picked.kind)
-	_bind(lobby, picked_transport, kind)
+		if picked.transport.has_method("made_for") and not picked.transport.made_for(role):
+			picked.transport.close()
+			continue
+		_starting = false
+		_bind(lobby, picked.transport, str(picked.kind), again)
+		return
+
+
+## The pick itself. A gate replaces it to hold a pick open.
+func _pick_transport(lobby: Object) -> Dictionary:
+	var sdk := _sdk()
+	var webrtc: Variant = sdk.get("webrtc") if sdk != null else null
+	return await CouchSessionTransport.pick(lobby, webrtc, prefer, probe_timeout_ms, require_datagram)
 
 
 ## Ends the session and closes its transport. Safe to call repeatedly. The
 ## connection ends `left` and stays readable.
 func stop() -> void:
+	_generation += 1   # also a start() that waits for an end to be told
 	_shut_down("stopped")
 
 
-## stop(), with the reason the session's stop carries. "stopped" ends the
-## connection `left`; a connection already ended keeps its end.
+## The connection has ended under the running session: the match is over,
+## whatever ended it (the host left or the role moved, a hold that ran out, the
+## world asks running out, the game's own fail() or close()). The session stops
+## with the end's reason and its transport closes, and nothing runs until
+## start(). Read at each roster change and poll, never from inside the
+## connection's signal. True when it ended the session.
+func _ended_under() -> bool:
+	if _session == null or _connection == null or _connection.state != CouchConnection.STATE_ENDED:
+		return false
+	_shut_down(_connection.end_reason)
+	return true
+
+
+## Ends what runs. `reason` is the one the session's stop carries; the
+## connection ends `left`, or keeps the end it has.
 func _shut_down(reason: String) -> void:
-	_generation += 1
 	_starting = false
-	_host_left = false
+	# close() ends a connection still running `left` (an already ended one
+	# keeps its end), lifts any pause and lets go of the lobby. Also with no
+	# session: between the two of a role change, the player is done all the same.
+	var connection := _connection
+	var session := _let_go()
+	var telling := _ending
+	_ending = true
+	if connection != null:
+		connection.close()
+	if session != null:
+		session.stop(reason)
+	_ending = telling
+	if not _ending:
+		_end_told.emit()
+
+
+## Lets go of the running session, closes its transport and returns it, not
+## stopped yet. null when none runs. The driver is let go of before the game
+## hears the stop, so a game that calls start() from its session_stopped
+## handler gets a new match.
+func _let_go() -> CouchSession:
 	if _session == null:
-		return
+		return null
 	var session := _session
 	var transport := _transport
-	var connection := _connection
 	for sig in ["state_changed", "players_changed"]:
 		if _lobby.has_signal(sig) and _lobby.is_connected(sig, _reevaluate):
 			_lobby.disconnect(sig, _reevaluate)
-	# The driver is let go of before the game hears the stop, so a game that
-	# calls start() from its session_stopped handler gets a new match.
 	_session = null
 	_transport = null
 	_lobby = null
 	_waiting_ready = false
 	_reroute_pending = false
+	_run = {}
+	session.close()
 	transport.close()
-	# close() ends a connection still running `left` (an already ended one
-	# keeps its end), lifts any pause and lets go of the lobby.
-	if connection != null:
-		connection.close()
-	session.stop(reason)
+	return session
+
+
+## The lobby gives this player another role than the one the running transport
+## was made for. The role is read as the session reads its own: a host whose
+## role the lobby gave to nobody goes on as the host it was.
+func _role_moved() -> bool:
+	return _session != null and _role_kept and CouchSession.is_host_now(_lobby, _as_host) != _as_host
+
+
+## A transport never changes role: end it and its session, and pick again. The
+## connection follows the stop (role-changed) and the new session's start.
+func _repick() -> void:
+	var lobby := _lobby
+	_generation += 1
+	var generation := _generation
+	_ending = true
+	_let_go().stop("role-changed")
+	_ending = false
+	# A handler that stopped, or started for itself, has the last word.
+	if generation == _generation:
+		_pick(lobby, true)
+	_end_told.emit()
 
 
 ## True while a handshaken session is running for this peer.
@@ -220,9 +365,13 @@ func is_host() -> bool:
 	return is_active() and _session.is_host
 
 
-## Host: publish the current state to every guest. Call after each accepted change.
+## Host: send state to every guest. Call after each accepted change. With a
+## snapshot_provider this may be a part or a change: a guest gets it only once
+## it has the world. Without one, each must be the whole world: it is what makes
+## a guest live.
 func send_snapshot(body: Dictionary) -> bool:
-	return _session != null and _session.broadcast_snapshot(body)
+	return _session != null and _session.broadcast_snapshot(
+		{FRAME: FRAME_UPDATE if snapshot_provider.is_valid() else FRAME_WORLD, "body": body})
 
 
 ## Guest: ask the host to change shared state. Authority stays with the host.
@@ -261,9 +410,13 @@ func unconfirmed_state() -> Dictionary:
 func poll(now_ms: int) -> void:
 	_now_ms = now_ms
 	_polled = true
-	if _host_left:
-		_shut_down("host-left")
+	_ended_under()
+	if _role_moved():
+		_repick()
 	if _session == null:
+		# While a role change picks again, its connection still runs its timers.
+		if _connection != null and _connection.state != CouchConnection.STATE_ENDED:
+			_connection.poll(now_ms)
 		return
 	_transport.poll(now_ms)
 	if _session == null:
@@ -278,11 +431,13 @@ func poll(now_ms: int) -> void:
 		if _transport_ready() or now_ms >= _ready_deadline_ms:
 			_waiting_ready = false
 			_session.evaluate(now_ms)
+	_ask_for_world()
 	if _session == null:
 		return
 	_session.poll(now_ms)
 	if _connection != null:
 		_connection.poll(now_ms)
+	_ended_under()
 
 
 func _init() -> void:
@@ -301,20 +456,29 @@ func _exit_tree() -> void:
 
 # --- internals -------------------------------------------------------------------
 
-func _bind(lobby: Object, picked_transport: Object, kind: String) -> void:
+func _bind(lobby: Object, picked_transport: Object, kind: String, again: bool) -> void:
 	_lobby = lobby
 	_transport = picked_transport
 	_kind = kind
+	# The lobby wire keeps no role. An injected transport can't be picked again.
+	_role_kept = kind != "injected" and _transport.has_method("made_for")
+	_as_host = bool(lobby.is_host())
+	var run := {"syncing": false, "asks": 0, "ask_at_ms": 0, "quiet": false, "early_epoch": 0, "early": null}
+	_run = run
 	var session_policy := policy if policy != null else CouchSessionPolicy.default_policy()
 	if drop_in:
 		if session_policy.max_input_players <= 1:
 			push_warning("CouchLobbySession: drop_in needs policy.max_input_players > 1; a host left alone will still stop")
 		session_policy.drop_in = true
+	# The session reads its policy once, here; the game's object is left as it was.
+	var game_is_world := session_policy.is_world
+	session_policy.is_world = _is_world
 	_session = CouchSession.new(lobby, _transport, session_policy)
+	session_policy.is_world = game_is_world
 	_session.hello_received.connect(_on_hello)
-	_session.session_started.connect(_on_session_started)
-	_session.session_stopped.connect(func(reason): session_stopped.emit(reason))
-	_session.snapshot_received.connect(func(body): snapshot_received.emit(body))
+	_session.session_started.connect(_on_session_started.bind(run))
+	_session.session_stopped.connect(_on_session_stopped.bind(run))
+	_session.snapshot_received.connect(_on_snapshot.bind(run))
 	_session.intent_received.connect(func(body, sender): intent_received.emit(body, sender))
 	_session.input_received.connect(func(body, sender): input_received.emit(body, sender))
 	_session.rejected.connect(func(reason, sender): rejected.emit(reason, sender))
@@ -335,18 +499,10 @@ func _bind(lobby: Object, picked_transport: Object, kind: String) -> void:
 		_transport.reroute_pending.connect(func(_peer: String) -> void: _reroute_pending = true)
 	if _transport.has_signal("route_refused"):
 		_transport.route_refused.connect(func(reason: String) -> void: transport_refused.emit(reason))
-	if _connection != null:
-		remove_child(_connection)
-		_connection.free()
-	_connection = CouchConnection.new()
-	_connection.require_datagram = require_datagram   # warn if a star link lands on TCP
-	add_child(_connection)
-	_connection.poll(_clock())   # its clock reads now before the first roster lands
-	# bind() marks the session bound: the standard driver never warns.
-	_connection.bind(self, lobby)
-	_connection.state_changed.connect(func(_s, _r): _update_pause())
-	_connection.state_changed.connect(_on_connection_state)
-	_connection.player_state_changed.connect(func(_u, _s): _update_pause())
+	if again:
+		_session.mark_connection_bound()
+	else:
+		_bind_connection(lobby)
 	# After the connection's bind: it reads each roster before the session is
 	# evaluated, so a host role that moved ends the connection host-left before
 	# the session could stop role-changed and start as the new host.
@@ -358,6 +514,24 @@ func _bind(lobby: Object, picked_transport: Object, kind: String) -> void:
 	if _transport_ready():
 		_waiting_ready = false
 		_session.evaluate(_clock())
+
+
+func _bind_connection(lobby: Object) -> void:
+	if _connection != null:
+		# Let go silently: after a start() from a role change's stop it may
+		# still run. Not free(): the start() may come from its own signal.
+		_connection._release()
+		remove_child(_connection)
+		_connection.queue_free()
+	_connection = CouchConnection.new()
+	_connection.require_datagram = require_datagram   # warn if a star link lands on TCP
+	add_child(_connection)
+	_connection.poll(_clock())   # its clock reads now before the first roster lands
+	_connection.told_by_driver = true
+	# bind() marks the session bound: the standard driver never warns.
+	_connection.bind(self, lobby)
+	_connection.state_changed.connect(func(_s, _r): _update_pause())
+	_connection.player_state_changed.connect(func(_u, _s): _update_pause())
 
 
 func _transport_ready() -> bool:
@@ -373,22 +547,17 @@ func _apply_reroutes() -> void:
 
 
 func _reevaluate(_value: Variant = null) -> void:
-	if _host_left:
-		# The connection read this roster first and found the host gone or the
-		# host role moved: no session starts under a new host.
-		_shut_down("host-left")
+	# First: the connection read this roster before, and may have ended on it
+	# (the host left, or the host role moved).
+	if _ended_under():
+		return
+	if _role_moved():
+		# Before the session reads the new role: it would start on a transport
+		# made for the old one.
+		_repick()
 		return
 	if _session != null and not _waiting_ready:
 		_session.evaluate(_clock())
-
-
-## The match is over when the host left (contract rule 3.4c: also when the
-## host role moved to another member). The driver stops its session and
-## transport at the next roster or poll, never from inside the signal, so the
-## session never runs under a host whose world isn't the match.
-func _on_connection_state(state: String, _reason: String) -> void:
-	if state == CouchConnection.STATE_ENDED and _connection.end_reason == CouchConnection.END_HOST_LEFT and _session != null:
-		_host_left = true
 
 
 func _clock() -> int:
@@ -397,30 +566,139 @@ func _clock() -> int:
 
 func _on_hello(sender: String) -> void:
 	hello_received.emit(sender)
-	_send_snapshot()
+	_send_world(sender)
 
 
-func _on_session_started(epoch: int, is_host_role: bool, local_slot: int, peer_id: String, peer_name: String) -> void:
+func _on_session_started(epoch: int, is_host_role: bool, local_slot: int, peer_id: String, peer_name: String, run: Dictionary) -> void:
+	# Taken off before any handler runs: one may end this session or start the next.
+	var world: Variant = run["early"] if int(run["early_epoch"]) == epoch else null
+	run["early"] = null
+	run["syncing"] = not is_host_role
+	run["asks"] = 0
+	run["ask_at_ms"] = _clock() + BASELINE_ASK_FIRST_MS   # one may be on its way
+	run["quiet"] = false
+	if not is_same(_run, run):
+		return   # let go: it starts nothing here
+	_connection._on_session_started(epoch, is_host_role, local_slot, peer_id, peer_name)
+	if not _is_current(run, epoch):
+		return   # a handler of the connection's state ended it
 	session_started.emit(epoch, is_host_role, local_slot, peer_id, peer_name)
+	if not _is_current(run, epoch):
+		return   # a handler ended this session
 	# A guest that started first may stop retrying after the initial hello, so
-	# the host also publishes a baseline when its own session starts.
+	# the host also sends the world when its own session starts.
 	if is_host_role:
-		_send_snapshot()
+		_send_world("")
+	elif world != null:
+		_take_snapshot(FRAME_WORLD, world, run)
+		if is_same(_run, run) and _session != null:
+			_session.world_delivered()
 
 
-func _send_snapshot() -> void:
+func _on_session_stopped(reason: String, run: Dictionary) -> void:
+	run["early"] = null
+	run["syncing"] = false
+	var ran := is_same(_run, run)   # false while the driver lets go of it
+	_connection._on_session_stopped(reason)
+	if ran and not is_same(_run, run):
+		return   # a handler of the connection's state ended it, and the game was told so
+	session_stopped.emit(reason)
+
+
+## The session of `run` still runs, under the epoch it started with.
+func _is_current(run: Dictionary, epoch: int) -> bool:
+	return is_same(_run, run) and _session != null and _session.active and _session.epoch == epoch
+
+
+## Guest: a snapshot from the host, still in the driver's frame.
+func _on_snapshot(wire: Dictionary, run: Dictionary) -> void:
+	if not is_same(_run, run):
+		return
+	var kind := _frame_kind(wire)
+	var body: Dictionary = wire["body"] if _is_framed(wire) else wire
+	if _session.active:
+		_take_snapshot(kind, body, run)
+	elif kind == FRAME_WORLD:
+		# Of an epoch the session has adopted but not started: its hello is
+		# still on the way, and the world waits for it.
+		run["early_epoch"] = _session.epoch
+		run["early"] = body
+	elif kind == FRAME_UPDATE and int(run["early_epoch"]) == _session.epoch:
+		# A change does not wait, so the world it follows would reach the game
+		# without it. That world is no use: the guest asks once it has started.
+		run["early"] = null
+
+
+func _take_snapshot(kind: String, body: Dictionary, run: Dictionary) -> void:
+	if _connection.state == CouchConnection.STATE_ENDED:
+		return   # the match is over; its session stops at the next poll
+	if kind == FRAME_NONE:
+		# The host has no snapshot_provider: its game sends the world, if there
+		# is one. Nothing to ask for.
+		run["quiet"] = true
+		return
+	if kind == FRAME_WORLD:
+		run["syncing"] = false
+	elif run["syncing"]:
+		return   # a change to a world this session does not have
+	_connection._on_snapshot(body)
+	if not is_same(_run, run) or not _session.active:
+		return   # a handler of `live` ended it: the world was its
+	snapshot_received.emit(body)
+
+
+## Guest with no world for its session: ask, or give up after the last wait. A
+## host that can't answer (with one input slot it takes no hello from a
+## spectator) ends the same way.
+func _ask_for_world() -> void:
+	if _session == null or not _run["syncing"] or _run["quiet"] or _now_ms < int(_run["ask_at_ms"]):
+		return
+	if int(_run["asks"]) < BASELINE_ASK_LIMIT:
+		_run["asks"] += 1
+		_run["ask_at_ms"] = _now_ms + (BASELINE_ASK_FIRST_MS << int(_run["asks"]))
+		_session.hello_again()
+		return
+	push_warning("CouchLobbySession: the host's world did not arrive in %d asks; the connection is lost" % BASELINE_ASK_LIMIT)
+	_connection.fail()
+
+
+static func _is_framed(wire: Dictionary) -> bool:
+	return wire.get(FRAME) is String and wire[FRAME] in [FRAME_WORLD, FRAME_UPDATE] and wire.get("body") is Dictionary
+
+
+## A body with no frame was sent past the driver (CouchSession.broadcast_snapshot):
+## it is delivered as it is, and is no world.
+static func _frame_kind(wire: Dictionary) -> String:
+	if wire.get(FRAME) is String and wire[FRAME] == FRAME_NONE:
+		return FRAME_NONE
+	return wire[FRAME] if _is_framed(wire) else FRAME_UPDATE
+
+
+static func _is_world(wire: Dictionary) -> bool:
+	return _frame_kind(wire) == FRAME_WORLD
+
+
+## Host: the whole world, to one guest (the one that said hello) or, with "",
+## to every guest.
+func _send_world(to: String) -> void:
 	if _session == null:
 		return
-	if not snapshot_provider.is_valid():
-		if not _warned_no_provider:
-			_warned_no_provider = true
-			push_warning("CouchLobbySession: host has no snapshot_provider; guests will not receive a baseline")
-		return
-	var body: Variant = snapshot_provider.call()
-	if body is Dictionary:
-		_session.broadcast_snapshot(body)
+	var frame := {FRAME: FRAME_NONE}
+	if snapshot_provider.is_valid():
+		var body: Variant = snapshot_provider.call()
+		if not body is Dictionary:
+			push_error("CouchLobbySession: snapshot_provider must return a Dictionary")
+			return
+		frame = {FRAME: FRAME_WORLD, "body": body}
+	elif not _warned_no_provider:
+		_warned_no_provider = true
+		push_warning("CouchLobbySession: host has no snapshot_provider; guests get the world only when the game sends it")
+	if _session == null:
+		return   # the provider stopped the session
+	if to.is_empty():
+		_session.broadcast_snapshot(frame)
 	else:
-		push_error("CouchLobbySession: snapshot_provider must return a Dictionary")
+		_session.send_snapshot_to(to, frame)
 
 
 func _update_pause() -> void:

@@ -35,6 +35,11 @@ var state_hold_limit: int = 4096
 ## a free slot (player_joined) under the same epoch. Ignored with one input slot,
 ## where a pinned guest leaving still stops "authorized-peer-left".
 var drop_in: bool = false
+## Guest: func(body: Dictionary) -> bool, whether a snapshot from the host is
+## its whole world, which held intents and state moves wait for. One that is
+## not still reaches snapshot_received. Not set: every snapshot is.
+## CouchLobbySession uses its own, by the mark it puts on the world.
+var is_world: Callable
 
 
 static func default_policy() -> CouchSessionPolicy:

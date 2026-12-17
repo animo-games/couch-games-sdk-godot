@@ -98,7 +98,7 @@ func _refresh() -> void:
 	_start.disabled = match_active or entering
 	var lines := PackedStringArray()
 	for player in sdk.lobby.get_players():
-		lines.append("%s (%s)" % [player.username, player.role])
+		lines.append("%s (%s)" % [player.username, player.role] if player.role != "" else player.username)
 	_roster.text = "\n".join(lines)
 	var failed: bool = sdk.initialization_state == "failed"
 	_retry.visible = failed and sdk.can_retry_init()

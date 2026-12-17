@@ -245,6 +245,8 @@ func _case_c6_lobby_states() -> void:
 	var w := _make("steam", "g1", _rows_host_guest())
 	_start_guest(w)
 	(w["l"] as _Lobby).state_changed.emit("reconnecting")
+	(w["s"] as _Session).session_stopped.emit("lobby-unavailable")
+	_check((w["c"] as CouchConnection).state == CouchConnection.STATE_RECONNECTING, "C6 the session stopping while the lobby reconnects ends nothing (got %s)" % (w["c"] as CouchConnection).state)
 	(w["s"] as _Session).session_stopped.emit("steam-link-gap")
 	(w["l"] as _Lobby).state_changed.emit("joined")
 	_check((w["c"] as CouchConnection).state == CouchConnection.STATE_RECONNECTING, "C6 joined while the session is still down stays reconnecting (got %s)" % (w["c"] as CouchConnection).state)

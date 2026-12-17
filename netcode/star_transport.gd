@@ -667,6 +667,11 @@ func start() -> Dictionary:
 	return {"success": true, "error": ""}
 
 
+## Whether this star was started for that role (latched at start()).
+func made_for(as_host: bool) -> bool:
+	return _is_host == as_host
+
+
 ## Abandon a start() that will not complete. Detaches the callbacks THIS call
 ## attached and releases the signaling membership it may have established.
 ## `joined` says whether connect_room() actually returned success: a membership

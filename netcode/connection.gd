@@ -130,6 +130,10 @@ var _is_host := false
 var _has_baseline := false
 var _session_up := false
 var _own_link_down := false
+## Set by CouchLobbySession on its own connection: it tells that one of each
+## session's start, stop and world itself, before it tells the game, so the
+## game's handlers read a state that is already up to date.
+var told_by_driver := false
 var _since_ms := 0                 # when _state was entered
 var _now_ms := 0
 var _session: Object = null
@@ -180,9 +184,10 @@ func bind(session: Object, lobby: Object = null) -> void:
 	var inner: Variant = session.get("session") if session.get("session") != null else session
 	if inner is CouchSession:
 		(inner as CouchSession).mark_connection_bound()
-	session.session_started.connect(_on_session_started)
-	session.session_stopped.connect(_on_session_stopped)
-	session.snapshot_received.connect(_on_snapshot)
+	if not told_by_driver:
+		session.session_started.connect(_on_session_started)
+		session.session_stopped.connect(_on_session_stopped)
+		session.snapshot_received.connect(_on_snapshot)
 	if lobby != null:
 		lobby.players_changed.connect(_on_players)
 		if lobby.has_signal("state_changed"):
@@ -308,6 +313,10 @@ func _on_session_stopped(stop_reason: String) -> void:
 	_session_up = false
 	if _is_host and stop_reason in HOST_STAYS_LIVE_STOPS:
 		_session_up = true   # the host's world runs on; the next start finds it live
+		return
+	if stop_reason == "lobby-unavailable" and (_own_link_down or (_lobby != null and str(_lobby.get("state")) == "reconnecting")):
+		# The lobby is getting its own link back, and the session with it. The
+		# session may hear of that before this connection does.
 		return
 	if stop_reason in RESYNC_STOPS:
 		_enter(STATE_RECONNECTING, stop_reason)

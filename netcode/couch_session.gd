@@ -81,6 +81,22 @@
 ## same epoch, waiting for the next arrival. N is fixed per session object and
 ## a guest never needs to know it: it only reads its own slot from the hello.
 ##
+## Only a guest holds a slot. A player the roster keeps but no longer lists
+## among its guests (the platform gave it no role) loses its slot like one who
+## left: the pinned guest's session stops "authorized-peer-left"; with more
+## slots it becomes a spectator. Both ends read that off their own roster, so
+## the guest needs no word from a host that has stopped. Once its roster lists
+## it as a guest again, it says hello until the host's next hello gives a slot.
+##
+## The host stays the host while the roster names no other (is_host_now): a
+## role taken back and given to nobody has not changed hands. Its guests go by
+## the same rule: they follow it while its row is in the roster and nobody else
+## holds the role, so both ends keep their counters.
+##
+## The world. Every snapshot is the host's whole world unless
+## CouchSessionPolicy.is_world says which are. Held intents and state moves
+## wait for a world; any other snapshot is only delivered.
+##
 ## Reserved kinds (`resync-request` / `resync-response`) are accepted
 ## vocabulary, not implemented in Phase 0: a message of one of those kinds is
 ## silently ignored (at most one push_warning for the whole session), never
@@ -241,6 +257,11 @@ var _baseline_pending := false
 ## Host: guests whose link was reset and who must hello again before their
 ## intent/input is accepted (see _on_transport_gap).
 var _peer_handshakes: Dictionary = {}
+## Counts every stop and guest restart, which tell handlers session_stopped.
+## Code that goes on after one compares it (_still): a handler may have stopped
+## the session, or let it go, meanwhile.
+var _stops := 0
+var _closed := false
 var _engaged: bool = false   # true from the moment a role is committed until stop()
 var _active: bool = false
 var _epoch: int = CouchEnvelope.UNKNOWN_EPOCH
@@ -269,6 +290,10 @@ var _held_intents: Array = []                       # guest: [{body, at_ms}], ol
 ## Guest: this session had a slot when its link was reset, so intents sent
 ## before the session is live again are held rather than refused.
 var _hold_ok: bool = false
+## Guest: its own roster took its slot (it listed it as no guest), and the host
+## has not said since which slot it holds.
+var _slot_lost: bool = false
+var _is_world: Callable                             # CouchSessionPolicy.is_world; invalid = every snapshot
 var _state_hold_limit: int = 4096
 ## Guest: key -> {value, n}, in the order last set. `n` is the move number of
 ## the envelope that last carried the value, 0 while it has not been sent.
@@ -295,6 +320,7 @@ func _init(roster: Object, transport: Object, policy: CouchSessionPolicy = null)
 	_intent_hold_limit = maxi(0, policy.intent_hold_limit)
 	_intent_hold_ms = maxi(0, policy.intent_hold_ms)
 	_state_hold_limit = maxi(0, policy.state_hold_limit)
+	_is_world = policy.is_world
 	_drop_in = policy.drop_in and _max_input_players > 1
 	if not _implements_roster(roster):
 		push_error("CouchSession: roster does not satisfy the required duck contract")
@@ -329,9 +355,18 @@ static func _implements_roster(candidate: Object) -> bool:
 	return true
 
 
+## Whether `roster` makes this player the host. `hosting`: it is the host of
+## what runs now, and stays it while the roster names no host.
+## CouchLobbySession reads the role this way too, for the transport it bound.
+static func is_host_now(roster: Object, hosting: bool) -> bool:
+	return bool(roster.is_host()) or (hosting and _field_string(roster.get_host(), "user_id").is_empty())
+
+
 ## Call on roster change and once at boot.
 func evaluate(now_ms: int) -> void:
 	_now_ms = now_ms
+	if _closed:
+		return
 
 	if _roster == null or not bool(_roster.get("is_available")):
 		stop("lobby-unavailable")
@@ -381,10 +416,13 @@ func evaluate(now_ms: int) -> void:
 			stop("roster-too-small")
 		return
 
-	var i_am_host: bool = bool(_roster.is_host())
+	var i_am_host := is_host_now(_roster, _engaged and _is_host)
 
 	if _engaged and i_am_host != _is_host:
+		var mark := _stops
 		stop("role-changed")
+		if not _still(mark + 1):
+			return   # a handler has the last word
 
 	if i_am_host:
 		# A guest whose host went away keeps its state moves through that stop.
@@ -416,7 +454,10 @@ func poll(now_ms: int) -> void:
 		_next_hello_retry_ms = now_ms + HELLO_RETRY_MS
 		for peer_id in _peer_handshakes.keys():
 			_send_host_hello(peer_id, true)
-	if _engaged and not _is_host and not _active and now_ms >= _next_hello_retry_ms:
+	# A guest waiting for the host's hello says its own again; so does one
+	# waiting to hear which slot it holds.
+	var waiting := not _active or (_slot_lost and _listed_as_guest())
+	if _engaged and not _is_host and waiting and now_ms >= _next_hello_retry_ms:
 		_send_guest_hello()
 		_next_hello_retry_ms = now_ms + HELLO_RETRY_MS
 
@@ -425,6 +466,7 @@ func stop(reason: String) -> void:
 	if not _engaged:
 		return
 	_engaged = false
+	_stops += 1
 	# A provider outage can invalidate the link and then clear membership.
 	# Keep its baseline barrier through re-entry so hello alone cannot unblock
 	# gameplay. Ordinary departures and voluntary stops clear the barrier.
@@ -434,6 +476,7 @@ func stop(reason: String) -> void:
 	_epoch = CouchEnvelope.UNKNOWN_EPOCH
 	_is_host = false
 	_local_slot = SLOT_SPECTATOR
+	_slot_lost = false
 	_authorized_peer_id = ""
 	_host_id = ""
 	_peer_name = ""
@@ -447,6 +490,17 @@ func stop(reason: String) -> void:
 	if not (reason in STATE_KEPT_STOPS):
 		_drop_state_moves(reason)
 	session_stopped.emit(reason)
+
+
+## For a driver that lets go of this session: it starts nothing more, also when
+## one of its own stops is being told right now. stop() still tells its reason.
+func close() -> void:
+	_closed = true
+
+
+## Nothing stopped or let go of this session since `mark` was read off `_stops`.
+func _still(mark: int) -> bool:
+	return not _closed and _stops == mark
 
 
 func send_intent(body: Dictionary) -> bool:
@@ -533,6 +587,38 @@ func broadcast_snapshot(body: Dictionary) -> bool:
 	return _send(CouchEnvelope.KIND_SNAPSHOT, body, true)
 
 
+## Host: a snapshot for one player alone. The others see a hole in the snapshot
+## numbering, which is no fault: a missed snapshot never is.
+func send_snapshot_to(peer_id: String, body: Dictionary) -> bool:
+	if not _active or not _is_host:
+		return false
+	_out_seq[CouchEnvelope.KIND_SNAPSHOT] = int(_out_seq.get(CouchEnvelope.KIND_SNAPSHOT, 0)) + 1
+	return _transport.send_to_peer(peer_id, CouchEnvelope.make(
+		CouchEnvelope.KIND_SNAPSHOT, _epoch, _out_seq[CouchEnvelope.KIND_SNAPSHOT], body
+	))
+
+
+## Guest, in a running session: says hello to the host again. The host answers
+## a hello it takes at most once per HELLO_STATE_REQUEST_MIN_INTERVAL_MS for
+## each guest; under CouchLobbySession the answer includes the whole world.
+## True when the transport took the hello; that is not an answer.
+func hello_again() -> bool:
+	if not _engaged or _is_host or not _active:
+		return false
+	return _send_guest_hello()
+
+
+## Guest, in a running session: the game has the host's world, from a driver
+## that kept the one that came before this session's hello. What waits for the
+## world goes out.
+func world_delivered() -> void:
+	if not _engaged or _is_host or not _active:
+		return
+	_baseline_pending = false
+	_flush_held_intents()
+	_replay_state_moves()
+
+
 # --- Bootstrap ---------------------------------------------------------------
 
 
@@ -541,8 +627,11 @@ func _evaluate_as_host(players: Array) -> void:
 		if _engaged:
 			_reconcile_slots(players)
 			return
-	elif _engaged and not _has_player(players, _authorized_peer_id):
+	elif _engaged and not _may_hold_slot(_authorized_peer_id, players, _sorted_guests()):
+		var mark := _stops
 		stop("authorized-peer-left")
+		if not _still(mark + 1):
+			return   # a handler has the last word
 
 	if _engaged:
 		return
@@ -609,7 +698,10 @@ func _evaluate_as_host(players: Array) -> void:
 	session_started.emit(_epoch, true, SLOT_HOST, _authorized_peer_id, _peer_name)
 
 	if _max_input_players > 1:
+		var epoch_now := _epoch
 		for gid in slotted:
+			if not _engaged or _epoch != epoch_now:
+				return   # a handler stopped the session
 			player_joined.emit(gid, int(_slots[gid]))
 
 
@@ -618,6 +710,7 @@ func _evaluate_as_host(players: Array) -> void:
 ## slots" paragraph in the header for the rules and the reasoning.
 func _reconcile_slots(players: Array) -> void:
 	var changed := false
+	var epoch_then := _epoch   # a handler may stop this session, or start the next
 
 	# 1. Departures, ascending slot order (spectators, at -1, sort first and
 	# are silent). A leaver's tracker and hello rate-limit entry go with it: a
@@ -636,6 +729,22 @@ func _reconcile_slots(players: Array) -> void:
 		changed = true
 		if old_slot >= SLOT_GUEST:
 			player_left.emit(uid, old_slot)
+			if not _engaged or _epoch != epoch_then:
+				return
+
+	# Still in the room, but no guest any more: it watches, as a guest with no
+	# slot does. Its tracker stays, so a replayed frame is still a duplicate.
+	var guests := _sorted_guests()
+	var demoted: Array = _slots.keys().filter(func(uid):
+		return int(_slots[uid]) >= SLOT_GUEST and not _may_hold_slot(uid, players, guests))
+	demoted.sort_custom(func(a, b): return int(_slots[a]) < int(_slots[b]))
+	for uid in demoted:
+		var lost := int(_slots[uid])
+		_slots[uid] = SLOT_SPECTATOR
+		changed = true
+		player_left.emit(uid, lost)
+		if not _engaged or _epoch != epoch_then:
+			return
 
 	# 2. Fill freed slots from waiting spectators and newcomers, one ordering.
 	var held: Dictionary = {}
@@ -647,7 +756,7 @@ func _reconcile_slots(players: Array) -> void:
 		if not held.has(s):
 			free_slots.append(s)
 	var waiting: Array = []   # newcomers (absent from _slots) and spectators, sorted
-	for guest in _sorted_guests():
+	for guest in guests:
 		var gid := _field_string(guest, "user_id")
 		if not _slots.has(gid) or int(_slots[gid]) == SLOT_SPECTATOR:
 			waiting.append(gid)
@@ -669,6 +778,8 @@ func _reconcile_slots(players: Array) -> void:
 			fresh.reset(_epoch)
 			_trackers[gid] = fresh
 		player_joined.emit(gid, slot)
+		if not _engaged or _epoch != epoch_then:
+			return
 
 	# 4. Everyone, the newcomer included, learns the new map.
 	if changed:
@@ -679,13 +790,25 @@ func _evaluate_as_guest(now_ms: int, _players: Array) -> void:
 	var host_player: Variant = _roster.get_host()
 	var host_id := _field_string(host_player, "user_id") if host_player != null else ""
 
-	if _engaged and (host_player == null or host_id != _host_id):
+	# A host role given to nobody has not changed hands (is_host_now). Stopping
+	# here would start this guest's counters over under a host that kept its
+	# own, which would take what it sends for duplicates.
+	var follows := host_id == _host_id if not host_id.is_empty() else _has_player(_roster.get_players(), _host_id)
+	if _engaged and not follows:
+		var mark := _stops
 		stop("host-left")
-
-	if host_player == null:
-		return
+		if not _still(mark + 1):
+			return   # a handler has the last word
 
 	if _engaged:
+		# This player's roster no longer lists it as a guest: its slot goes,
+		# without a word from the host.
+		if _active and _local_slot >= SLOT_GUEST and not _listed_as_guest():
+			_slot_lost = true
+			_take_slot(SLOT_SPECTATOR)
+		return
+
+	if host_player == null:
 		return
 
 	# Kept state moves were made in another host's game.
@@ -697,11 +820,23 @@ func _evaluate_as_guest(now_ms: int, _players: Array) -> void:
 	_trackers.clear()
 	_is_host = false
 	_local_slot = SLOT_SPECTATOR
+	_slot_lost = false
 	_active = false
 	_engaged = true
 
 	_send_guest_hello()
 	_next_hello_retry_ms = now_ms + HELLO_RETRY_MS
+
+
+## An input slot is a guest's: `user_id` is in the game, and among the roster's
+## guests now.
+func _may_hold_slot(user_id: String, players: Array, guests: Array) -> bool:
+	return _has_player(players, user_id) and _has_player(guests, user_id)
+
+
+## Guest: its own roster lists this player among the guests.
+func _listed_as_guest() -> bool:
+	return _has_player(_roster.get_guests(), _field_string(_roster.get_me(), "user_id"))
 
 
 ## Lowest controller_slot, ties broken by ascending user_id -- preserved
@@ -783,7 +918,7 @@ func _send_host_hello(target_peer_id: String, reconnect := false) -> void:
 		_transport.send_to_peer(target_peer_id, envelope)
 
 
-func _send_guest_hello() -> void:
+func _send_guest_hello() -> bool:
 	var body := {
 		"role": "guest",
 		"name": _field_string(_roster.get_me(), "username"),
@@ -793,7 +928,7 @@ func _send_guest_hello() -> void:
 		CouchEnvelope.KIND_HELLO, CouchEnvelope.UNKNOWN_EPOCH,
 		_out_seq[CouchEnvelope.KIND_HELLO], body
 	)
-	_transport.send_to_authority(envelope)
+	return _transport.send_to_authority(envelope)
 
 
 func _on_hello_at_host(sender_id: String) -> void:
@@ -810,22 +945,21 @@ func _on_hello_at_host(sender_id: String) -> void:
 func _on_hello_at_guest(body: Dictionary) -> void:
 	if body.get("reconnect", false):
 		_baseline_pending = true
+		var mark := _stops
 		_restart_as_guest("link-reset")
+		if not _still(mark + 1) or not _engaged:
+			return   # a handler stopped the session: this hello isn't its
 		_send_guest_hello()
 	var my_id := _field_string(_roster.get_me(), "user_id")
 	var slots: Dictionary = body.get("slots", {})
-	var new_slot := int(slots.get(my_id, SLOT_SPECTATOR))
-	var old_slot := _local_slot
-	_local_slot = new_slot
+	var given := int(slots.get(my_id, SLOT_SPECTATOR))
 	_peer_name = str(body.get("name", ""))
-	if _active and new_slot != old_slot:
-		local_slot_changed.emit(old_slot, new_slot)
-	if new_slot < SLOT_GUEST:
-		_drop_held_intents("slot-lost")
-		_drop_state_moves("slot-lost")
-	else:
-		_state_armed = true
-		_state_host_id = _host_id
+	# A slot is a guest's: one given to a player its own roster does not list
+	# as a guest is not taken.
+	_slot_lost = given >= SLOT_GUEST and not _listed_as_guest()
+	_take_slot(SLOT_SPECTATOR if _slot_lost else given)
+	if not _engaged:
+		return   # a handler stopped the session
 	if not _active:
 		_active = true
 		# Every (re)start is followed by the host's whole world. State moves
@@ -834,6 +968,21 @@ func _on_hello_at_guest(body: Dictionary) -> void:
 		_state_due_at_ms = _now_ms
 		_warn_if_hand_wired()
 		session_started.emit(_epoch, false, _local_slot, _host_id, _peer_name)
+
+
+## Guest: holds `new_slot` from now on. What it kept for the host as a slot's
+## holder goes with the slot.
+func _take_slot(new_slot: int) -> void:
+	var old_slot := _local_slot
+	_local_slot = new_slot
+	if _active and new_slot != old_slot:
+		local_slot_changed.emit(old_slot, new_slot)
+	if new_slot < SLOT_GUEST:
+		_drop_held_intents("slot-lost")
+		_drop_state_moves("slot-lost")
+	else:
+		_state_armed = true
+		_state_host_id = _host_id
 
 
 # --- Receive --------------------------------------------------------------------
@@ -873,7 +1022,9 @@ func _on_envelope_received(envelope: Dictionary, sender_id: String) -> void:
 					if not allowed:
 						_reject(sender_id, "unauthorized-sender")
 						return
-				elif sender_id != _authorized_peer_id:
+				elif sender_id != _authorized_peer_id and not (kind == CouchEnvelope.KIND_HELLO and _peer_handshakes.has(sender_id)):
+					# One slot: a spectator's hello is taken only when the host
+					# asked for it, after a link reset. It needs the world too.
 					_reject(sender_id, "unauthorized-sender")
 					return
 			CouchEnvelope.KIND_SNAPSHOT, CouchEnvelope.KIND_STATE_ACK:
@@ -985,7 +1136,10 @@ func _on_envelope_received(envelope: Dictionary, sender_id: String) -> void:
 		# carries an epoch change, UNKNOWN_EPOCH -> the real one -- into a
 		# start-then-stop; probed, it fails 11 corpus cases.
 		if _active:
+			var mark := _stops
 			_restart_as_guest("host-restarted")
+			if not _still(mark + 1) or not _engaged:
+				return   # a handler stopped the session: this frame isn't its
 
 	var gap := int(result.get("gap", 0))
 	if gap > 0 and not CouchEnvelope.gap_is_ignorable(kind):
@@ -1008,8 +1162,15 @@ func _dispatch(kind: String, envelope: Dictionary, sender_id: String) -> void:
 		CouchEnvelope.KIND_INPUT:
 			input_received.emit(body, sender_id)
 		CouchEnvelope.KIND_SNAPSHOT:
-			_baseline_pending = false
+			# Only the host's whole world is the baseline that held intents
+			# and state moves wait for.
+			var world: bool = not _is_world.is_valid() or bool(_is_world.call(body))
+			if world:
+				_baseline_pending = false
+			var mark := _stops
 			snapshot_received.emit(body)
+			if not world or not _still(mark):
+				return
 			_flush_held_intents()
 			_replay_state_moves()
 		CouchEnvelope.KIND_STATE:
@@ -1036,6 +1197,7 @@ func _dispatch(kind: String, envelope: Dictionary, sender_id: String) -> void:
 ## sender's outgoing counters are NOT reset when it adopts a new epoch, because
 ## restarting at 1 against a receiver already at N wedges on epoch churn.
 func _restart_as_guest(reason: String) -> void:
+	_stops += 1
 	var was_active := _active
 	if reason in [STOP_STEAM_LINK_GAP, STOP_LINK_RESET]:
 		if was_active and _local_slot >= SLOT_GUEST:
@@ -1044,6 +1206,7 @@ func _restart_as_guest(reason: String) -> void:
 		_drop_held_intents(reason)
 	_active = false
 	_local_slot = SLOT_SPECTATOR
+	_slot_lost = false
 	_peer_name = ""
 	_next_hello_retry_ms = 0
 	# A link reset stops only a session that was running; one already waiting
