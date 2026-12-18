@@ -515,7 +515,7 @@ func halt(reason: String) -> void:
 	_engaged = false
 	_stops += 1
 	_hostless = false
-	_kept_count = {"host_id": was_guest_of, "out_seq": _out_seq} if reason == "host-left" and not was_guest_of.is_empty() else {}
+	_kept_count = {"host_id": was_guest_of, "out_seq": _out_seq} if not was_guest_of.is_empty() else {}
 	_out_seq = {}
 	# A provider outage can invalidate the link and then clear membership.
 	# Keep its baseline barrier through re-entry so hello alone cannot unblock
@@ -544,6 +544,22 @@ func halt(reason: String) -> void:
 ## one of its own stops is being told right now. stop() still tells its reason.
 func close() -> void:
 	_closed = true
+
+
+## A guest's counters for the host it follows or last followed: {host_id,
+## out_seq}, or {} for a host. A driver that starts a new session in the same
+## room hands them on (carry_counts), so that host takes what it sends.
+func counts() -> Dictionary:
+	if _engaged and not _is_host and not _host_id.is_empty():
+		return {"host_id": _host_id, "out_seq": _out_seq.duplicate()}
+	return _kept_count.duplicate(true)
+
+
+## Goes on counting from `counts` (another session's counts()) when this
+## session next follows that host.
+func carry_counts(counts: Dictionary) -> void:
+	if not _engaged and not counts.is_empty():
+		_kept_count = counts.duplicate(true)
 
 
 ## Nothing stopped or let go of this session since `mark` was read off `_stops`.

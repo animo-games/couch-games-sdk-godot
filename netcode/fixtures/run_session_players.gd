@@ -399,6 +399,7 @@ func _run() -> void:
 	_case_s3()
 	_case_s4()
 	_case_s5()
+	_case_s6()
 
 	print("")
 	if failures > 0:
@@ -1283,6 +1284,25 @@ func _case_s3() -> void:
 	lone.restart("g1")
 	lone.advance(1000)
 	_check(lone.guest_input("g1", "b") and lone.host().inputs_from("g1") == 2, "S3 a host that saw no host named takes a restarted guest's counters (got %s)" % [lone.host().rejects])
+
+
+func _case_s6() -> void:
+	print("S6: a guest that stops and starts again in the same room")
+	for n in [1, 2]:
+		for reason in ["stopped", "connection-lost"]:
+			var net := _net(n)
+			net.boot([_p("h", "host", 0), _p("g1", "guest", 1)])
+			net.advance(1000)
+			var g1 := net.side("g1")
+			var h := net.host()
+			net.guest_input("g1", "a")
+			net.guest_input("g1", "b")
+			g1.session.stop(reason)
+			g1.session.evaluate(net.now)
+			net.pump("s6")
+			net.advance(1000)
+			_check(g1.session.active and g1.started.size() == 2, "S6 %d %s: it starts again (got %s)" % [n, reason, g1.events])
+			_check(net.guest_input("g1", "c") and h.inputs_from("g1") == 3 and h.rejects.is_empty(), "S6 %d %s: and the host takes what it sends (got %d, %s)" % [n, reason, h.inputs_from("g1"), h.rejects])
 
 
 func _case_s4() -> void:

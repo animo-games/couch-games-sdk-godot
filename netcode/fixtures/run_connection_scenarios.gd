@@ -21,7 +21,7 @@ extends SceneTree
 
 const SCHEMA := "couch.connection.scenarios/v1"
 const ACTIONS := ["start", "stop", "fail", "roster", "wait", "frame", "snapshot", "intent", "state"]
-const OPTIONS := ["web", "routed", "maxInputPlayers", "dropIn", "provider", "onEnded"]
+const OPTIONS := ["web", "routed", "maxInputPlayers", "dropIn", "provider", "onEnded", "seqs"]
 const POLL_MS := 250
 
 
@@ -164,6 +164,8 @@ class _Run extends RefCounted:
 				what += ":%d" % int(body["body"]["n"])
 		elif envelope["kind"] == CouchEnvelope.KIND_INTENT:
 			what = ":%d" % int(body["n"])
+		if scenario["options"].get("seqs", false):
+			what += "#%d" % int(envelope["seq"])
 		_see("sent", "%s>%s%s" % [envelope["kind"], to, what])
 
 	func _do(action: String, value: Variant) -> void:
