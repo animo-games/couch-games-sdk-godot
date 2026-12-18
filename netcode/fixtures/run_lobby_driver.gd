@@ -873,6 +873,18 @@ func _case_d20_connection_ends_session() -> void:
 		await net.start(w["lobby"][role])
 		_tick(w, 14)
 		_check(net.is_active() and net.connection.state == CouchConnection.STATE_LIVE, "D20 %s: start() begins a new match (got %s)" % [role, net.connection.state])
+		if role == "ga":
+			# In the same room, under the same host: the host takes what it sends.
+			for i in 2:
+				net.send_intent({"n": i})
+				_tick(w, 1)
+			_check(w["d"]["host"]["intents"].slice(-2) == [["ga", 0], ["ga", 1]], "D20 ga: the host takes the new match's intents (got %s)" % [w["d"]["host"]["intents"]])
+			net.stop()
+			await net.start(w["lobby"]["ga"])
+			_tick(w, 14)
+			net.send_intent({"n": 2})
+			_tick(w, 1)
+			_check(w["d"]["host"]["intents"].back() == ["ga", 2], "D20 ga: also after stop() and start() (got %s)" % [w["d"]["host"]["intents"]])
 		_free(w)
 	# The roster comes first: no poll between.
 	var w := _world(["host", "ga", "gb"])

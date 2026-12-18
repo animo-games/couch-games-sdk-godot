@@ -1,5 +1,5 @@
 {
-  "contractVersion": 5,
+  "contractVersion": 6,
   "sdk": "couch-games-sdk-godot",
   "role": "reference",
   "guard": {
@@ -462,6 +462,13 @@
         "G22.D17",
         "G22.D18",
         "G22.D19"
+      ]
+    },
+    "6.restart.1": {
+      "status": "built",
+      "tests": [
+        "G13.S6",
+        "G22.D20"
       ]
     },
     "6.routing.1": {

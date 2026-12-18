@@ -173,6 +173,7 @@ var _warned_no_provider := false
 var _picking_again := false   # the pick that runs is for a role change
 var _pick_out := false        # a transport is being picked, also one no longer wanted
 var _ending := false          # the game is being told of an end
+var _counts := {}             # the last session's counts(), for the next (rule 6.restart.1)
 signal _pick_back
 signal _end_told
 var _role_kept := false       # the transport was picked for a role and keeps it
@@ -328,6 +329,7 @@ func _let_go() -> CouchSession:
 		return null
 	var session := _session
 	var transport := _transport
+	_counts = session.counts()
 	for sig in ["state_changed", "players_changed"]:
 		if _lobby.has_signal(sig) and _lobby.is_connected(sig, _reevaluate):
 			_lobby.disconnect(sig, _reevaluate)
@@ -483,6 +485,9 @@ func _bind(lobby: Object, picked_transport: Object, kind: String, again: bool) -
 	session_policy.is_world = _is_world
 	_session = CouchSession.new(lobby, _transport, session_policy)
 	session_policy.is_world = game_is_world
+	# A guest's counters go on across its sessions in the room: a host that
+	# took messages from an earlier one drops a new one's that start over.
+	_session.carry_counts(_counts)
 	_session.hello_received.connect(_on_hello)
 	_session.session_started.connect(_on_session_started.bind(run))
 	_session.session_stopped.connect(_on_session_stopped.bind(run))

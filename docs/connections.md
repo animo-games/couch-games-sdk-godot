@@ -202,6 +202,15 @@ For an error that starts with `webrtc-blocked:`,
 `left` and stays readable until the next `start()`. Leaving the tree calls
 `stop()` for you.
 
+A guest that calls `start()` again in the same room, after `stop()` or after
+the connection ended, goes on numbering its messages from where its last
+session with that host left off. The host had taken the earlier ones, so a
+new session that started again at 1 would have its input dropped as
+duplicates (contract rule 6.restart.1). A `CouchSession` you drive yourself
+does this across its own stops; to hand it to a new one, call
+`new_session.carry_counts(old_session.counts())` before its first
+`evaluate()`.
+
 When the connection ends, the driver stops by itself, whatever ended it: the
 host left or the host role moved to another player (see
 [The host role moves](#the-host-role-moves)), a drop outlasted the hold, the
