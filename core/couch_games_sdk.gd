@@ -88,6 +88,7 @@ var game: CouchGameFiles
 ## How long load_avatar() waits for an avatar before giving up, in seconds.
 const AVATAR_TIMEOUT_S := 10.0
 var _avatar_textures: Dictionary = {}  # avatar address -> Texture2D
+var _avatar_downloads: Dictionary = {}  # avatar address -> _AvatarDownload in flight
 const _PNG_SIGNATURE_HEX := "89504e470d0a1a0a"
 
 ## The mock backend, for tests and debug tooling. Null when the real platform
@@ -547,15 +548,32 @@ func get_player() -> CouchGamesSDKResponse:
 
 ## Downloads an avatar address (a roster entry's, a leaderboard member's or
 ## get_player()'s avatar_url) and answers it as a texture, or null when the
-## address is empty or the download or decode fails: draw the player's
-## initial then. Textures are kept by address, so asking again is free.
+## address is empty or not http(s), or the download or decode fails: draw the
+## player's initial then. Textures are kept by address, so asking again is
+## free, and calls for an address already downloading share its answer. It
+## keeps going while the game is paused.
 func load_avatar(url: Variant) -> Texture2D:
-	if not (url is String) or (url as String).is_empty():
+	if not (url is String) or not ((url as String).begins_with("https://") or (url as String).begins_with("http://")):
 		return null
 	if _avatar_textures.has(url):
 		return _avatar_textures[url]
+	if _avatar_downloads.has(url):
+		return await (_avatar_downloads[url] as _AvatarDownload).finished
+	var download := _AvatarDownload.new()
+	_avatar_downloads[url] = download
+	var texture := await _download_avatar(url)
+	_avatar_downloads.erase(url)
+	if texture != null:
+		_avatar_textures[url] = texture
+	download.finished.emit(texture)
+	return texture
+
+
+func _download_avatar(url: String) -> Texture2D:
 	var http := HTTPRequest.new()
 	http.timeout = AVATAR_TIMEOUT_S
+	# A pause menu's leaderboard still fills.
+	http.process_mode = Node.PROCESS_MODE_ALWAYS
 	add_child(http)
 	if http.request(url) != OK:
 		http.queue_free()
@@ -573,9 +591,11 @@ func load_avatar(url: Variant) -> Texture2D:
 	var image := Image.new()
 	if image.load_png_from_buffer(body) != OK:
 		return null
-	var texture := ImageTexture.create_from_image(image)
-	_avatar_textures[url] = texture
-	return texture
+	return ImageTexture.create_from_image(image)
+
+
+class _AvatarDownload:
+	signal finished(texture: Texture2D)
 
 
 func get_url(_experience_id: String = "") -> String:

@@ -353,11 +353,11 @@ func simulate_event(event: String, data: Variant, sender_user_id: String, target
 		super.simulate_event(event, data, sender_user_id, target)
 
 
-func add_guest(username: String = "", avatar_url: String = "") -> String:
+func add_guest(username: String = "") -> String:
 	if _guest_ws:
 		push_warning("CouchGames mock: only the host instance can modify the roster")
 		return ""
-	return super.add_guest(username, avatar_url)
+	return super.add_guest(username)
 
 
 func remove_player(user_id: String) -> void:

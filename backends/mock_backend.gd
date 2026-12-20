@@ -143,12 +143,18 @@ var mute_audio := false:
 var leaderboards: Dictionary = {}
 ## False rehearses an anonymous player: a line of theirs alone is kept but not
 ## ranked, and request_sign_in() succeeds. The mock never signs anyone in.
-var signed_in := true
+var signed_in := true:
+	set(value):
+		signed_in = value
+		_refresh_local_avatar()
 ## The local player's avatar address, as the platform hands games one, or ""
 ## for none. The roster, leaderboard lines and get_player() carry it while
 ## `signed_in` is true. Set it, or `couch_games/mock/local_avatar_url`, to an
 ## image address to see how the game draws avatars.
-var local_avatar_url: String = str(ProjectSettings.get_setting(_AVATAR_SETTING, ""))
+var local_avatar_url: String = str(ProjectSettings.get_setting(_AVATAR_SETTING, "")):
+	set(value):
+		local_avatar_url = value
+		_refresh_local_avatar()
 var _leaderboard_lines: Dictionary = {}  # "board|standings" -> [{"ids", "members", "score", "set_at"}]
 var _leaderboard_played: Dictionary = {}  # "board|standings" -> {user id: true}, on a first board
 var _leaderboard_clock := 0  # orders when kept lines set their scores
@@ -201,8 +207,7 @@ func get_network_status() -> String:
 # --- Mock-control API (used by tests and the debug overlay) ---
 
 ## Adds a fake guest and returns its generated user id ("mock-guest-<n>").
-## `avatar_url` is the address their roster entry carries, "" for none.
-func add_guest(username: String = "", avatar_url: String = "") -> String:
+func add_guest(username: String = "") -> String:
 	var user_id := "mock-guest-%d" % _next_guest_index
 	if username.is_empty():
 		username = "Guest %d" % _next_guest_index
@@ -215,10 +220,20 @@ func add_guest(username: String = "", avatar_url: String = "") -> String:
 		"experienceId": null,
 		"controllerSlot": _lowest_free_slot(),
 		"ping": 38,
-		"avatarUrl": avatar_url if not avatar_url.is_empty() else null,
+		"avatarUrl": null,
 	})
 	_emit_players()
 	return user_id
+
+
+## Gives a roster player an avatar address, "" for none. The local player's
+## is `local_avatar_url`.
+func set_guest_avatar(user_id: String, avatar_url: String) -> void:
+	for p in _players:
+		if str(p.get("userId", "")) == user_id and user_id != local_user_id:
+			p["avatarUrl"] = avatar_url if not avatar_url.is_empty() else null
+			_emit_players()
+			return
 
 
 func remove_player(user_id: String) -> void:
@@ -683,6 +698,16 @@ func _local_avatar() -> Variant:
 	return local_avatar_url if signed_in and not local_avatar_url.is_empty() else null
 
 
+## Keeps the local roster entry's avatar in step with `local_avatar_url` and
+## `signed_in` when either changes after the roster is seeded.
+func _refresh_local_avatar() -> void:
+	for p in _players:
+		if str(p.get("userId", "")) == local_user_id and p.get("avatarUrl") != _local_avatar():
+			p["avatarUrl"] = _local_avatar()
+			_emit_players()
+			return
+
+
 ## The mock has no sign-in dialog: it answers as the platform does once its
 ## dialog is open, and leaves `signed_in` as it was.
 func request_sign_in() -> Dictionary:
@@ -742,7 +767,7 @@ func _members_of(line: Dictionary) -> Array:
 	var guests: Array = []
 	for member in line.members:
 		var guest := _member_guest(member)
-		var avatar: Variant = member.get("avatar")
+		var avatar: Variant = _local_avatar() if member.id == local_user_id else member.get("avatar")
 		var shown := {
 			"name": null if guest else member.name,
 			"guest": guest,

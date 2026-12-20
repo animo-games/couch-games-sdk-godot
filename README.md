@@ -384,7 +384,7 @@ Players pick an avatar on the site. Games get it as `avatar_url`, a square
 128 px PNG address, in three places: each roster entry, each leaderboard
 member, and `get_player()`, which describes the player at this device.
 `load_avatar(url)` downloads one and answers a `Texture2D`, or null when the
-address is empty or the download fails, so a missing avatar and a failed one
+address is empty or not http(s), or the download fails, so a missing avatar and a failed one
 are drawn the same way:
 
 ```gdscript
@@ -407,13 +407,15 @@ func _ready() -> void:
 a failure. Their public profile is `https://couchgames.com/u/<profile_username>`.
 It has no id: the player's roster entry is `lobby.get_me()`. A second player on
 the same device gets the same answer. `load_avatar()` keeps each texture by
-address, so asking again costs nothing; it gives up after `AVATAR_TIMEOUT_S`
-seconds. The guide has the rest: [the player](https://developer.couchgames.com/docs).
+address, so asking again costs nothing, and calls for an address already
+downloading wait for that download. It keeps going while the game is paused
+and gives up after `AVATAR_TIMEOUT_S` seconds. The guide has the rest: [the player](https://developer.couchgames.com/docs).
 
 The mock's local player wears `CouchGames.mock.local_avatar_url` (or the
 `couch_games/mock/local_avatar_url` setting), "" for none, while
-`CouchGames.mock.signed_in` is true; `CouchGames.mock.add_guest("Sam", url)`
-gives a fake guest one. A platform build without `get_player()` answers
+`CouchGames.mock.signed_in` is true; changing either updates the roster.
+`CouchGames.mock.set_guest_avatar(user_id, url)` gives a fake guest one. A
+platform build without `get_player()`, and the Steam backend, answer
 `success: false`, "Not available".
 
 ## Lobby events
