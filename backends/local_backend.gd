@@ -104,6 +104,7 @@ func _try_join() -> bool:
 		"type": "local-join",
 		"userId": local_user_id,
 		"username": str(ProjectSettings.get_setting(_USERNAME_SETTING, "Player 1")),
+		"avatarUrl": _local_avatar(),
 	})
 
 	# Wait for the first roster push so is_host()/get_players() are settled by
@@ -208,6 +209,7 @@ func _register_guest(ws: WebSocketPeer, msg: Dictionary) -> void:
 		"experienceId": null,
 		"controllerSlot": _lowest_free_slot(),
 		"ping": 1,
+		"avatarUrl": msg.get("avatarUrl") if msg.get("avatarUrl") is String else null,
 	})
 	_emit_players()
 
@@ -351,11 +353,11 @@ func simulate_event(event: String, data: Variant, sender_user_id: String, target
 		super.simulate_event(event, data, sender_user_id, target)
 
 
-func add_guest(username: String = "") -> String:
+func add_guest(username: String = "", avatar_url: String = "") -> String:
 	if _guest_ws:
 		push_warning("CouchGames mock: only the host instance can modify the roster")
 		return ""
-	return super.add_guest(username)
+	return super.add_guest(username, avatar_url)
 
 
 func remove_player(user_id: String) -> void:

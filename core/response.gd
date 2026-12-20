@@ -82,8 +82,9 @@ var board: Dictionary = {}
 ## best, in rank order, each {"rank": int, "score": int, "is_player": bool,
 ## "members": Array}. A line is the group that played; `is_player` is true when
 ## this player is in it. Each member is {"name": String or null for a guest,
-## "guest": bool, "is_player": bool}: this player first, then named members by
-## name, then guests.
+## "guest": bool, "is_player": bool, "avatar_url": String or null}: this player
+## first, then named members by name, then guests. `avatar_url` is null for a
+## guest and for a member who wears no avatar.
 var entries: Array = []
 
 ## get_leaderboard() only: this player's best line, {"score": int, "rank": int,
@@ -93,6 +94,18 @@ var player: Variant = null
 
 ## get_leaderboard() only: how many lines are ranked.
 var total: int = 0
+
+## get_player() only: the name the player plays under, or null for a player
+## without an account.
+var name: Variant = null
+
+## get_player() only: the player's avatar, a square 128 px PNG address, or null
+## when they wear none or have no account. Load it with CouchGames.load_avatar().
+var avatar_url: Variant = null
+
+## get_player() only: the name in their public profile's address
+## (https://couchgames.com/u/<profile_username>), or null when they have none.
+var profile_username: Variant = null
 
 static func from_dict(response: Dictionary) -> CouchGamesSDKResponse:
 	var res = new()
@@ -183,12 +196,16 @@ static func from_dict(response: Dictionary) -> CouchGamesSDKResponse:
 			"members": _members(player.get("members")),
 		}
 	res.total = _whole(response.get("total"))
+	res.name = _text(response.get("name"))
+	res.avatar_url = _text(response.get("avatarUrl"))
+	res.profile_username = _text(response.get("profileUsername"))
 
 	return res
 
 
 ## A line's members as {"name": String or null, "guest": bool, "is_player":
-## bool}; anything that isn't an Array reads as none.
+## bool, "avatar_url": String or null}; anything that isn't an Array reads as
+## none.
 static func _members(value: Variant) -> Array:
 	var members: Array = []
 	if value is Array:
@@ -201,6 +218,7 @@ static func _members(value: Variant) -> Array:
 					"name": member_name if member_name is String else null,
 					"guest": guest if guest is bool else false,
 					"is_player": is_player if is_player is bool else false,
+					"avatar_url": _text(member.get("avatarUrl")),
 				})
 	return members
 
@@ -208,3 +226,8 @@ static func _members(value: Variant) -> Array:
 ## Numbers cross the JS bridge as floats; anything else reads as 0.
 static func _whole(value: Variant) -> int:
 	return int(value) if (value is int or value is float) else 0
+
+
+## A non-empty String, or null for anything else.
+static func _text(value: Variant) -> Variant:
+	return value if value is String and not (value as String).is_empty() else null

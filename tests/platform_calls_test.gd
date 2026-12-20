@@ -156,8 +156,8 @@ func _run() -> void:
 	_check(faster.improved and faster.entry == {"score": 8000, "rank": 2}, "a lower time wins on a lower board")
 	var read := Response.from_dict(await mock.get_leaderboard("best-time", {"top": 1, "around": 1}))
 	_check(read.success and read.board == {"key": "best-time", "name": "Best time", "number": "time", "wins": "lower", "standings": "all-time"}, "the read carries the board's settings")
-	var sam := {"name": "sam", "guest": false, "is_player": false}
-	var me := {"name": str(mock.get_mock_players()[0].username), "guest": false, "is_player": true}
+	var sam := {"name": "sam", "guest": false, "is_player": false, "avatar_url": null}
+	var me := {"name": str(mock.get_mock_players()[0].username), "guest": false, "is_player": true, "avatar_url": null}
 	_check(read.entries.size() == 3 and read.entries[0].members == [sam] and not read.entries[0].is_player and read.entries[1].is_player and read.entries[2].rank == 3 and read.entries[2].members[0].name == "kai", "the top, then the lines around this one, in rank order")
 	_check(read.entries[1].members == [me] and not read.entries[1].has("name"), "a run alone is a line of one, with its member")
 	_check(read.player == {"score": 8000, "rank": 2, "ranked": true, "members": [me]} and read.total == 4, "player and total")
@@ -183,13 +183,13 @@ func _run() -> void:
 	var bo_id: String = mock.add_guest("Bo")
 	var together := Response.from_dict(await mock.submit_score("best-time", 8500))
 	_check(together.improved and together.ranked and together.entry == {"score": 8500, "rank": 3}, "a game with others is a line of its own")
-	var bo := {"name": "Bo", "guest": false, "is_player": false}
-	var zoe := {"name": "Zoe", "guest": false, "is_player": false}
+	var bo := {"name": "Bo", "guest": false, "is_player": false, "avatar_url": null}
+	var zoe := {"name": "Zoe", "guest": false, "is_player": false, "avatar_url": null}
 	var grouped := Response.from_dict(await mock.get_leaderboard("best-time", {}))
 	_check(grouped.total == 5 and grouped.entries[2].members == [me, bo, zoe] and grouped.entries[2].is_player and grouped.player.score == 8000, "members list the reader, then the others by name; player is the best line")
 	mock.signed_in = false
 	var anonymous_group := Response.from_dict(await mock.get_leaderboard("best-time", {}))
-	_check(anonymous_group.total == 4 and anonymous_group.player.ranked == false and anonymous_group.entries[1].members == [{"name": null, "guest": true, "is_player": true}, bo, zoe], "a line with an account is ranked; an anonymous reader shows as a guest")
+	_check(anonymous_group.total == 4 and anonymous_group.player.ranked == false and anonymous_group.entries[1].members == [{"name": null, "guest": true, "is_player": true, "avatar_url": null}, bo, zoe], "a line with an account is ranked; an anonymous reader shows as a guest")
 	mock.signed_in = true
 	mock.leaderboards["first-run"] = {"name": "First run", "repeat": "first"}
 	var counted := Response.from_dict(await mock.submit_score("first-run", 40))
@@ -206,7 +206,7 @@ func _run() -> void:
 	_check(Response.from_dict(await mock.get_leaderboard("first-run", {})).total == 1, "only the counted game made a line")
 	mock.leaderboards["duo"] = {"name": "Duo", "scores": [{"members": [null], "score": 90}, {"members": [null, "zed"], "score": 50}]}
 	var duo := Response.from_dict(await mock.get_leaderboard("duo", {}))
-	_check(duo.total == 1 and duo.entries[0].members == [{"name": "zed", "guest": false, "is_player": false}, {"name": null, "guest": true, "is_player": false}], "seeded guests are unnamed, and a line of guests only isn't ranked")
+	_check(duo.total == 1 and duo.entries[0].members == [{"name": "zed", "guest": false, "is_player": false, "avatar_url": null}, {"name": null, "guest": true, "is_player": false, "avatar_url": null}], "seeded guests are unnamed, and a line of guests only isn't ranked")
 	var bare_board: Node = Backend.new()
 	var no_score := Response.from_dict(bare_board.submit_score("best-time", 1))
 	_check(not no_score.success and no_score.error == "Not available" and no_score.entry == null, "a backend without leaderboards answers Not available")
@@ -216,10 +216,10 @@ func _run() -> void:
 	# The platform's own shapes, as they cross the JS bridge (numbers as floats).
 	var platform_members: Array = [{"name": "Teal Otter", "guest": false, "isPlayer": true}, {"name": null, "guest": true, "isPlayer": false}]
 	var platform_board := Response.from_dict({"success": true, "message": "", "board": {"key": "best-time", "name": "Best time", "number": "time", "wins": "lower", "standings": "weekly"}, "entries": [{"rank": 1.0, "score": 7012.0, "isPlayer": false, "members": [{"name": "sam", "guest": false, "isPlayer": false}]}, {"rank": 2.0, "score": 8423.0, "isPlayer": true, "members": platform_members}], "player": {"score": 8423.0, "rank": 2.0, "ranked": true, "members": platform_members}, "total": 2.0})
-	var read_members := [{"name": "Teal Otter", "guest": false, "is_player": true}, {"name": null, "guest": true, "is_player": false}]
+	var read_members := [{"name": "Teal Otter", "guest": false, "is_player": true, "avatar_url": null}, {"name": null, "guest": true, "is_player": false, "avatar_url": null}]
 	_check(platform_board.entries[1] == {"rank": 2, "score": 8423, "is_player": true, "members": read_members} and platform_board.player.rank == 2 and platform_board.total == 2, "a platform read arrives with whole numbers, is_player and members")
 	_check(platform_board.player.members == read_members, "the player's line carries its members")
-	_check(Response.from_dict({"success": true, "entries": [{"rank": 1.0, "score": 3.0, "isPlayer": false, "members": [{"name": 7, "guest": "no"}, "x"]}]}).entries[0].members == [{"name": null, "guest": false, "is_player": false}], "odd members degrade instead of failing")
+	_check(Response.from_dict({"success": true, "entries": [{"rank": 1.0, "score": 3.0, "isPlayer": false, "members": [{"name": 7, "guest": "no"}, "x"]}]}).entries[0].members == [{"name": null, "guest": false, "is_player": false, "avatar_url": null}], "odd members degrade instead of failing")
 	var second_seat := Response.from_dict({"success": true, "message": "Scores from a second player's seat aren't saved", "entry": null, "improved": false, "ranked": false})
 	_check(second_seat.success and second_seat.entry == null, "a second seat's answer has no entry")
 	var platform_not_first := Response.from_dict({"success": true, "message": "This board keeps a group's first game only, and someone in this game has played it before, so the score wasn't kept", "entry": null, "improved": false, "ranked": false})

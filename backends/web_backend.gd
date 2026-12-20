@@ -857,6 +857,13 @@ func request_sign_in() -> Dictionary:
 	return _js_to_dict(await _await_promise(sdk.requestSignIn()))
 
 
+func get_player() -> Dictionary:
+	var sdk = _get_sdk()
+	if sdk == null or sdk.getPlayer == null:
+		return super.get_player()
+	return _js_to_dict(await _await_promise(sdk.getPlayer()))
+
+
 func _on_fullscreen_change(args: Array) -> void:
 	fullscreen_changed.emit(args.size() > 0 and args[0] is bool and args[0])
 

@@ -411,6 +411,13 @@ func request_sign_in() -> Dictionary:
 	return {"success": false, "message": "Not available"}
 
 
+## {success, message, name, avatarUrl, profileUsername}: the player at this
+## device. The three fields are null for a player without an account and on a
+## failure.
+func get_player() -> Dictionary:
+	return {"success": false, "message": "Not available", "name": null, "avatarUrl": null, "profileUsername": null}
+
+
 ## The settings in the platform's shape, whatever arrived: anything but a
 ## boolean muteAudio reads as false.
 static func _settings_from(value: Variant) -> Dictionary:

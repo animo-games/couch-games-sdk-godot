@@ -342,8 +342,9 @@ func who_played(line: Dictionary) -> String:
 | `get_leaderboard(board: String, options := {})` | `board` (`{"key", "name", "number", "wins", "standings"}`), `entries` (`[{"rank", "score", "is_player", "members"}]`), `player` (`{"score", "rank", "ranked", "members"}` or null), `total` |
 | `request_sign_in()` | none beyond `success` and `error` |
 
-Each of `members` is `{"name", "guest", "is_player"}`, with `name` null for a
-guest. A line's `is_player` says this player is in it; `player` is their best
+Each of `members` is `{"name", "guest", "is_player", "avatar_url"}`, with
+`name` null for a guest and `avatar_url` null for a guest or a member who
+wears no avatar ([avatars](#avatars)). A line's `is_player` says this player is in it; `player` is their best
 line, and `total` counts ranked lines. `options` takes `"top"`, `"around"` and
 `"standings"` (`"current"` or `"previous"`). Scores and ranks are ints; a
 `time` board's scores are milliseconds. `entry` is the group's line, null
@@ -376,6 +377,44 @@ calendar, so `"previous"` standings read empty. Set
 as a guest, a line of theirs alone is kept but not ranked, and
 `request_sign_in()` succeeds without signing anyone in. On a platform build
 without these calls, each answers `success: false`, "Not available".
+
+## Avatars
+
+Players pick an avatar on the site. Games get it as `avatar_url`, a square
+128 px PNG address, in three places: each roster entry, each leaderboard
+member, and `get_player()`, which describes the player at this device.
+`load_avatar(url)` downloads one and answers a `Texture2D`, or null when the
+address is empty or the download fails, so a missing avatar and a failed one
+are drawn the same way:
+
+```gdscript
+func _ready() -> void:
+    var me := await CouchGames.get_player()
+    name_label.text = me.name if me.name != null else "You"
+    var texture := await CouchGames.load_avatar(me.avatar_url)
+    if texture != null:
+        avatar_rect.texture = texture
+    else:
+        initial_label.text = name_label.text.left(1)  # no avatar: draw the initial
+```
+
+| Call | Fields on the answer |
+| --- | --- |
+| `get_player()` | `name`, `avatar_url` and `profile_username`, each a String or null |
+| `load_avatar(url)` | a `Texture2D`, or null |
+
+`get_player()` gives null for all three to a player without an account, and on
+a failure. Their public profile is `https://couchgames.com/u/<profile_username>`.
+It has no id: the player's roster entry is `lobby.get_me()`. A second player on
+the same device gets the same answer. `load_avatar()` keeps each texture by
+address, so asking again costs nothing; it gives up after `AVATAR_TIMEOUT_S`
+seconds. The guide has the rest: [the player](https://developer.couchgames.com/docs).
+
+The mock's local player wears `CouchGames.mock.local_avatar_url` (or the
+`couch_games/mock/local_avatar_url` setting), "" for none, while
+`CouchGames.mock.signed_in` is true; `CouchGames.mock.add_guest("Sam", url)`
+gives a fake guest one. A platform build without `get_player()` answers
+`success: false`, "Not available".
 
 ## Lobby events
 
@@ -462,8 +501,9 @@ if CouchGames.lobby.is_host():
 Each `CouchLobbyPlayer` has `user_id`, `username`, `role` (`"host"`/`"guest"`, or
 `""` while the platform names none, as for a solo player nobody has joined),
 `is_host`, `status` (`"lobby"`, `"playing"`, `"browsing"`, `"disconnected"`),
-`experience_id`, `controller_slot` (`-1` when unassigned) and `ping` (`-1` when
-unknown).
+`experience_id`, `controller_slot` (`-1` when unassigned), `ping` (`-1` when
+unknown) and `avatar_url` (`""` when they wear no avatar; see
+[avatars](#avatars)).
 
 ### Example: a ready-up screen
 
@@ -955,6 +995,7 @@ The plugin registers these under Project Settings (Advanced), all optional:
 | `couch_games/mock/shared_files_dir` | `res://shared_files` | Directory used for mock shared assets |
 | `couch_games/mock/latency_ms` | `0` | Artificial delay on every awaited verb |
 | `couch_games/mock/local_username` | `Player 1` | Name of the local player in the mock |
+| `couch_games/mock/local_avatar_url` | `""` | Avatar address of the local player in the mock |
 | `couch_games/mock/experience_name` | project name | Title reported by the mock |
 | `couch_games/mock/experience_url` | `https://couch.games/mock` | URL reported by the mock |
 | `couch_games/mock/experience_files_dir` | `res://experience_files` | Where the mock reads experience files from |

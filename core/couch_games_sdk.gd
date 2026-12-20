@@ -85,6 +85,11 @@ var experience: CouchExperience
 ## Files that shipped inside this build, addressed by their path relative to it.
 var game: CouchGameFiles
 
+## How long load_avatar() waits for an avatar before giving up, in seconds.
+const AVATAR_TIMEOUT_S := 10.0
+var _avatar_textures: Dictionary = {}  # avatar address -> Texture2D
+const _PNG_SIGNATURE_HEX := "89504e470d0a1a0a"
+
 ## The mock backend, for tests and debug tooling. Null when the real platform
 ## backend is active.
 var mock: CouchGamesMockBackend:
@@ -528,6 +533,49 @@ func get_leaderboard(board: String, options: Dictionary = {}) -> CouchGamesSDKRe
 ## Signing in ends the game and reloads the page, so call it when a run is over.
 func request_sign_in() -> CouchGamesSDKResponse:
 	return CouchGamesSDKResponse.from_dict(await _backend.request_sign_in())
+
+
+## The player at this device: read `name` (what they play under),
+## `avatar_url` and `profile_username` (their public profile is
+## https://couchgames.com/u/<profile_username>). All three are null for a
+## player without an account, and on a failure. It has no id: find the
+## player's own roster entry with lobby.get_me(). Works alone, in a room and
+## with no room, and during an experience switch.
+func get_player() -> CouchGamesSDKResponse:
+	return CouchGamesSDKResponse.from_dict(await _backend.get_player())
+
+
+## Downloads an avatar address (a roster entry's, a leaderboard member's or
+## get_player()'s avatar_url) and answers it as a texture, or null when the
+## address is empty or the download or decode fails: draw the player's
+## initial then. Textures are kept by address, so asking again is free.
+func load_avatar(url: Variant) -> Texture2D:
+	if not (url is String) or (url as String).is_empty():
+		return null
+	if _avatar_textures.has(url):
+		return _avatar_textures[url]
+	var http := HTTPRequest.new()
+	http.timeout = AVATAR_TIMEOUT_S
+	add_child(http)
+	if http.request(url) != OK:
+		http.queue_free()
+		return null
+	var outcome: Array = await http.request_completed
+	http.queue_free()
+	var result: int = outcome[0]
+	var code: int = outcome[1]
+	var body: PackedByteArray = outcome[3]
+	if result != HTTPRequest.RESULT_SUCCESS or code < 200 or code >= 300:
+		return null
+	# Checked first: the decoder logs engine errors on anything but a PNG.
+	if body.slice(0, 8).hex_encode() != _PNG_SIGNATURE_HEX:
+		return null
+	var image := Image.new()
+	if image.load_png_from_buffer(body) != OK:
+		return null
+	var texture := ImageTexture.create_from_image(image)
+	_avatar_textures[url] = texture
+	return texture
 
 
 func get_url(_experience_id: String = "") -> String:
