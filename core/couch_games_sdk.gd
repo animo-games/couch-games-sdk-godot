@@ -572,6 +572,8 @@ func load_avatar(url: Variant) -> Texture2D:
 func _download_avatar(url: String) -> Texture2D:
 	var http := HTTPRequest.new()
 	http.timeout = AVATAR_TIMEOUT_S
+	# An avatar is a 128 px PNG; this bounds memory if an address points elsewhere.
+	http.body_size_limit = 1024 * 1024
 	# A pause menu's leaderboard still fills.
 	http.process_mode = Node.PROCESS_MODE_ALWAYS
 	add_child(http)

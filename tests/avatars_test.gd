@@ -21,9 +21,11 @@ var _server: TCPServer
 var _png: PackedByteArray
 var _served := 0
 var _serving := true
+var _flaky_seen := false
 
 
-## Answers each connection with the PNG, or with text for a .txt path.
+## Answers each connection with the PNG, with text for a .txt path, and with
+## a 404 the first time a flaky path is asked for.
 func _serve() -> void:
 	while _serving:
 		if _server.is_connection_available():
@@ -37,8 +39,13 @@ func _serve() -> void:
 				else:
 					await process_frame
 			var body := "hello".to_utf8_buffer() if request.contains(".txt") else _png
+			var status := "200 OK"
+			if request.contains("flaky") and not _flaky_seen:
+				_flaky_seen = true
+				status = "404 Not Found"
+				body = "gone".to_utf8_buffer()
 			_served += 1
-			peer.put_data(("HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % body.size()).to_utf8_buffer())
+			peer.put_data(("HTTP/1.1 %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % [status, body.size()]).to_utf8_buffer())
 			peer.put_data(body)
 			peer.disconnect_from_host()
 		await process_frame
@@ -46,6 +53,10 @@ func _serve() -> void:
 
 func _init() -> void:
 	_run.call_deferred()
+	# A download that never ends would hang the run: fail it instead.
+	create_timer(60.0, true).timeout.connect(func() -> void:
+		print("FAIL the test didn't finish within 60 s")
+		quit(1))
 
 
 func _check(ok: bool, what: String) -> void:
@@ -155,6 +166,12 @@ func _run() -> void:
 	var while_paused: Texture2D = await sdk.load_avatar(base + "/c.png")
 	paused = false
 	_check(while_paused != null, "load_avatar keeps going while the game is paused")
+
+	_check(await sdk.load_avatar(base + "/flaky.png") == null, "load_avatar answers null for an error status")
+	_check(await sdk.load_avatar(base + "/flaky.png") != null, "and doesn't keep the failure: asking again downloads")
+	await process_frame  # queue_free lands at the end of the frame
+	var leftover := sdk.get_children().filter(func(n: Node) -> bool: return n is HTTPRequest)
+	_check(leftover.is_empty(), "load_avatar leaves no HTTPRequest behind")
 	_serving = false
 
 	print("FAILED" if _failed else "ALL PASSED")

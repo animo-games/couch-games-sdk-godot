@@ -409,11 +409,16 @@ It has no id: the player's roster entry is `lobby.get_me()`. A second player on
 the same device gets the same answer. `load_avatar()` keeps each texture by
 address, so asking again costs nothing, and calls for an address already
 downloading wait for that download. It keeps going while the game is paused
-and gives up after `AVATAR_TIMEOUT_S` seconds. The guide has the rest: [the player](https://developer.couchgames.com/docs).
+and gives up after `AVATAR_TIMEOUT_S` seconds. A failure isn't kept, so call
+it when the roster or board changes, not on every redraw. `CouchGames.get_player()`
+is the signed-in person; `CouchGames.lobby.get_player(user_id)` is a roster
+entry. The guide has the rest: [the player](https://developer.couchgames.com/docs).
 
 The mock's local player wears `CouchGames.mock.local_avatar_url` (or the
 `couch_games/mock/local_avatar_url` setting), "" for none, while
-`CouchGames.mock.signed_in` is true; changing either updates the roster.
+`CouchGames.mock.signed_in` is true; changing either updates the roster. On a
+local-relay guest, set them before joining: the host doesn't hear a change
+made after.
 `CouchGames.mock.set_guest_avatar(user_id, url)` gives a fake guest one. A
 platform build without `get_player()`, and the Steam backend, answer
 `success: false`, "Not available".

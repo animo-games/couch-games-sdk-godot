@@ -680,10 +680,8 @@ func get_player() -> Dictionary:
 	await _tick()
 	if not signed_in:
 		return {"success": true, "message": "", "name": null, "avatarUrl": null, "profileUsername": null}
+	# The person, not their seat: the setting, not the roster's de-duplicated label.
 	var player_name := str(ProjectSettings.get_setting(_USERNAME_SETTING, "Player 1"))
-	for p in _players:
-		if str(p.get("userId", "")) == local_user_id:
-			player_name = str(p.get("username", player_name))
 	var profile := player_name.to_lower().replace(" ", "")
 	return {
 		"success": true,
