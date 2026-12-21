@@ -104,6 +104,7 @@ func _try_join() -> bool:
 		"type": "local-join",
 		"userId": local_user_id,
 		"username": str(ProjectSettings.get_setting(_USERNAME_SETTING, "Player 1")),
+		"avatarUrl": _local_avatar(),
 	})
 
 	# Wait for the first roster push so is_host()/get_players() are settled by
@@ -208,6 +209,7 @@ func _register_guest(ws: WebSocketPeer, msg: Dictionary) -> void:
 		"experienceId": null,
 		"controllerSlot": _lowest_free_slot(),
 		"ping": 1,
+		"avatarUrl": msg.get("avatarUrl") if msg.get("avatarUrl") is String else null,
 	})
 	_emit_players()
 

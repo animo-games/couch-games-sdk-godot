@@ -36,6 +36,7 @@ const _SETTINGS := [
 	["couch_games/mock/overlay_toggle_key", KEY_F10, TYPE_INT, PROPERTY_HINT_NONE, ""],
 	["couch_games/mock/latency_ms", 0, TYPE_INT, PROPERTY_HINT_RANGE, "0,2000,10"],
 	["couch_games/mock/local_username", "Player 1", TYPE_STRING, PROPERTY_HINT_NONE, ""],
+	["couch_games/mock/local_avatar_url", "", TYPE_STRING, PROPERTY_HINT_NONE, ""],
 	["couch_games/mock/experience_name", "", TYPE_STRING, PROPERTY_HINT_NONE, ""],
 	["couch_games/mock/experience_url", "https://couch.games/mock", TYPE_STRING, PROPERTY_HINT_NONE, ""],
 	["couch_games/mock/experience_files_dir", "res://experience_files", TYPE_STRING, PROPERTY_HINT_DIR, ""],
