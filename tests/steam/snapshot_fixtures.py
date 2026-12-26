@@ -18,7 +18,8 @@ if dirty or commit != LOCK['fixtures']['commit'] or fixture_digest(checkout) != 
     raise SystemExit('Checkout/content does not match the authoritative fixture pin; update the lock explicitly first')
 paths = [checkout / 'manifest.json', *sorted((checkout / 'data').rglob('*.json')),
          *sorted((checkout / 'transport').rglob('*.json')),
-         *sorted((checkout / 'connection').rglob('*.json'))]
+         *sorted((checkout / 'connection').rglob('*.json')),
+         *sorted((checkout / 'events').rglob('*.json'))]
 snapshot = SDK / 'tests/steam/corpus.zip'
 with zipfile.ZipFile(snapshot, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
     for path in paths:

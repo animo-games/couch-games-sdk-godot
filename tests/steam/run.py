@@ -55,6 +55,7 @@ renderer/rendering_method="gl_compatibility"
         checks = [
             ('netcode/fixtures/run_fixtures.gd', '117 passed, 0 failed, 0 awaiting port', ['--fixtures=' + str(args.fixtures.resolve() / 'data')]),
             ('netcode/fixtures/run_transport_fixtures.gd', '78 passed, 0 failed', ['--fixtures=' + str(args.fixtures.resolve() / 'transport/data')]),
+            ('netcode/fixtures/run_events.gd', 'event corpus: 28 passed, 0 failed', ['--fixtures=' + str(args.fixtures.resolve() / 'events/data')]),
             ('netcode/fixtures/run_session_players.gd', 'COUCH_SESSION_PLAYERS_OK:', []),
             ('netcode/fixtures/run_lobby_away.gd', 'COUCH_LOBBY_AWAY_OK:', []),
             ('netcode/fixtures/run_connection.gd', 'COUCH_CONNECTION_OK:', []),
