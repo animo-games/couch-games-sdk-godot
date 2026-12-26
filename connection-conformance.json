@@ -11,6 +11,9 @@
       "connection/manifest.json": "tests/steam/corpus.zip",
       "connection/scenarios.json": "tests/steam/corpus.zip"
     },
+    "corpora": {
+      "events/manifest.json": "tests/steam/corpus.zip"
+    },
     "sources": [
       "core/lobby_session.gd",
       "lobby/*.gd",

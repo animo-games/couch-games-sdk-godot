@@ -112,7 +112,8 @@ def fixture_digest(folder):
     digest = hashlib.sha256()
     paths = [folder / 'manifest.json', *sorted((folder / 'data').rglob('*.json')),
              *sorted((folder / 'transport').rglob('*.json')),
-             *sorted((folder / 'connection').rglob('*.json'))]
+             *sorted((folder / 'connection').rglob('*.json')),
+             *sorted((folder / 'events').rglob('*.json'))]
     for path in paths:
         digest.update(path.relative_to(folder).as_posix().encode() + b'\0')
         digest.update(path.read_bytes() + b'\0')
